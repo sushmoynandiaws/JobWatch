@@ -1,0 +1,86 @@
+name: CI & Deploy to Render
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend Tests & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.6"
+          enable-cache: true
+
+      - name: Set up Python 3.13
+        run: uv python install 3.13
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      - name: Run pytest
+        run: uv run pytest -q
+
+      - name: Run ruff lint
+        run: uvx ruff check app tests/test_platform_upgrades.py tests/browser_smoke.py
+
+  frontend:
+    name: Frontend TypeCheck & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        run: npm --prefix web ci
+
+      - name: Build web bundle
+        run: npm --prefix web run build
+
+  deploy:
+    name: Deploy & Verify Live Render App
+    needs: [backend, frontend]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Render Deploy Hook (if configured)
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -n "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "Triggering Render deploy hook..."
+            curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL"
+          else
+            echo "RENDER_DEPLOY_HOOK_URL not set; Render Blueprint autoDeploy handles push to main automatically."
+          fi
+
+      - name: Verify live /health endpoint
+        run: |
+          for i in 1 2 3 4 5; do
+            if curl -fsS --max-time 30 https://jobwatch-bd.onrender.com/health | grep -q '"ok":true'; then
+              echo "Live service healthy!"
+              exit 0
+            fi
+            echo "Waiting for live service ($i/5)..."
+            sleep 15
+          done
+          echo "Health check failed after retries"
+          exit 1

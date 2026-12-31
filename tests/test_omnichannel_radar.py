@@ -986,6 +986,7 @@ def test_h4_presets_all_have_valid_source_sectors():
     dynamic_sources = _mods().dynamic_sources
     for preset in dynamic_sources.RECOMMENDED_PRESETS:
         assert preset["sector"] in ("govt", "private"), preset
+        assert "/" not in preset["name"] and "\\" not in preset["name"], preset
 
 
 def test_h5_dedup_same_source_revises_deadline_and_triggers_notice():

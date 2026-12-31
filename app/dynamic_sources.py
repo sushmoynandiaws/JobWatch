@@ -48,7 +48,7 @@ RECOMMENDED_PRESETS = [
     },
     {
         "id": "ats-greenhouse-sample",
-        "name": "Greenhouse ATS (Remote / BD)",
+        "name": "Greenhouse ATS (Remote & BD)",
         "kind": "ats",
         "url": "",
         "sector": "private",

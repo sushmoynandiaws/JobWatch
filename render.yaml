@@ -21,48 +21,23 @@ services:
       - key: SYNC_MINUTES
         value: "30"
 
-      # Hosted AI Gateway (optional: set JOB_AI_PROVIDER=openai with Gemini Flash / Groq free tier)
+      # Hosted AI Gateway & Open-Web AI Job Scout defaults (disabled until you add keys in Render Dashboard -> Environment)
       - key: JOB_AI_PROVIDER
         value: "off"
       - key: JOB_AI_LIMIT
         value: "4"
-      - key: JOB_AI_URL
-        sync: false
-      - key: JOB_AI_KEY
-        sync: false
-      - key: JOB_AI_MODEL
-        sync: false
-
-      # Open-Web AI Job Scout (optional: serper, tavily, brave, google_cse)
       - key: SEARCH_PROVIDER
         value: "off"
-      - key: SEARCH_API_KEY
-        sync: false
       - key: SEARCH_DAILY_BUDGET
         value: "100"
       - key: AGENT_MAX_PAGES
         value: "6"
-
-      # Optional one-time Admin promotion (register first, set email, redeploy once, then clear)
-      - key: BOOTSTRAP_ADMIN_EMAIL
-        sync: false
-
-      # Optional external channels (Telegram Bot & SMTP Email)
-      - key: TELEGRAM_BOT_TOKEN
-        sync: false
-      - key: TELEGRAM_BOT_NAME
-        sync: false
-      - key: SMTP_HOST
-        sync: false
       - key: SMTP_PORT
         value: "587"
       - key: SMTP_SECURITY
         value: "starttls"
-      - key: SMTP_USER
-        sync: false
-      - key: SMTP_PASSWORD
-        sync: false
-      - key: SMTP_FROM
-        sync: false
       - key: BRIEFING_AI_COPY
         value: "0"
+      # Optional secrets — add later directly in Render Dashboard -> Environment when needed:
+      # BOOTSTRAP_ADMIN_EMAIL, JOB_AI_URL, JOB_AI_KEY, JOB_AI_MODEL, SEARCH_API_KEY,
+      # TELEGRAM_BOT_TOKEN, TELEGRAM_BOT_NAME, SMTP_HOST, SMTP_USER, SMTP_PASSWORD, SMTP_FROM

@@ -23,6 +23,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
 ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(ROOT / ".env.local")
 load_dotenv(ROOT / ".env")
 (ROOT / "data").mkdir(exist_ok=True)
 

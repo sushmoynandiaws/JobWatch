@@ -173,7 +173,7 @@ def sync(stop=None):
             )
         with httpx.Client(
             headers={"User-Agent": "JobWatchBD/0.1 (public job discovery pilot)"},
-            timeout=12,
+            timeout=22,
         ) as client:
             blocked = False
             for name, (url, fetch) in FEEDS.items():
@@ -191,11 +191,12 @@ def sync(stop=None):
                     if not rows:
                         error = "No readable vacancies"
                 except Exception as exc:  # noqa: BLE001 - isolate each source, retain partial results
-                    error = type(exc).__name__
-                    if isinstance(
-                        exc, httpx.HTTPStatusError
-                    ) and exc.response.status_code in (403, 429):
-                        blocked |= url.startswith(LIVE)
+                    if isinstance(exc, httpx.HTTPStatusError):
+                        error = f"HTTP {exc.response.status_code}"
+                        if exc.response.status_code in (403, 429):
+                            blocked |= url.startswith(LIVE)
+                    else:
+                        error = type(exc).__name__
                 builtin_sector = (
                     "govt"
                     if "Government" in name
@@ -216,11 +217,9 @@ def sync(stop=None):
                         sector=builtin_sector,
                     )
                     source.sector = builtin_sector
-                    source.checked, source.error, source.count = (
-                        now(),
-                        error,
-                        len({r["id"] for r in rows}),
-                    )
+                    source.checked, source.error = now(), error
+                    if not error or rows:
+                        source.count = len({r["id"] for r in rows})
                     if not error:
                         source.success = now()
                     db.add(source)

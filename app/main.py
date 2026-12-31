@@ -4,11 +4,12 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -167,7 +168,10 @@ async def protect(req: Request, call_next):
         req.url.path == "/api/webhooks/ingest"
         and req.method == "POST"
         and not origin
-        and bool(req.headers.get("x-jobwatch-signature"))
+        and bool(
+            req.headers.get("x-jobwatch-signature")
+            or req.headers.get("x-jobwatch-secret")
+        )
     )
     if req.method not in ("HEAD", "GET", "OPTIONS") and not is_hmac_webhook:
         if is_ext_capture:
@@ -995,21 +999,124 @@ def employer_post_job(data: EmployerPostInput, req: Request, u=OPTIONAL, db=DB):
     }
 
 
+_APIFY_DATASET_RE = re.compile(r"[A-Za-z0-9_-]{6,64}")
+
+
+def _parse_social_webhook_item(item: dict) -> dict | None:
+    """Convert an Apify FB post or Meta Graph API post into a canonical job row."""
+    raw_text = str(
+        item.get("text") or item.get("message") or item.get("postText") or ""
+    ).strip()
+    if len(raw_text) < 40 or not dynamic_sources._TG_JOB_SIGNAL_RE.search(raw_text):
+        return None
+    raw_url = str(
+        item.get("url")
+        or item.get("permalink_url")
+        or item.get("postUrl")
+        or item.get("topLevelUrl")
+        or ""
+    ).strip()
+    post_url = ""
+    if raw_url:
+        try:
+            post_url = net_guard.validate_public_url(raw_url)
+        except net_guard.UnsafeURL:
+            post_url = ""
+
+    extracted, _ = social_capture.extract_post_fields(raw_text, source_url=post_url)
+    title = (extracted.get("title") or "").strip()
+    org = (extracted.get("org") or "").strip()
+    # Handle "HIRING | Role | Organization" pipe format common on BD Facebook job pages.
+    first_line = next((ln.strip() for ln in raw_text.splitlines() if ln.strip()), "")
+    if "|" in first_line and (not org or org == "Captured Post"):
+        parts = [
+            p.strip()
+            for p in first_line.split("|")
+            if p.strip() and not re.fullmatch(r"(?i)(?:urgent\s+)?hiring!?", p.strip())
+        ]
+        if len(parts) >= 2:
+            title = parts[0][:220]
+            org = parts[-1][:220]
+    if len(title) < 3:
+        return None
+
+    source_name = str(
+        item.get("pageName")
+        or item.get("source")
+        or (item.get("user") or {}).get("name")
+        or "Facebook Page"
+    ).strip()[:80]
+    if not org or org == "Captured Post":
+        org = source_name
+
+    deadline = extracted.get("deadline")
+    trust = "verified"
+    if not deadline or deadline < today():
+        if deadline and deadline < today():
+            return None
+        deadline = (date.fromisoformat(today()) + timedelta(days=14)).isoformat()
+        trust = "unverified"
+
+    final_url = extracted.get("apply_url") or post_url
+    if final_url:
+        try:
+            final_url = net_guard.validate_public_url(final_url)
+        except net_guard.UnsafeURL:
+            final_url = post_url
+
+    verdict = scam_guard.evaluate(
+        title,
+        org,
+        info=extracted.get("info") or "",
+        text=raw_text[:2000],
+        url=final_url,
+        source=source_name,
+        origin_kind="webhook",
+    )
+    if verdict["blocked"]:
+        return {"_scam": True}
+
+    row = record(
+        source_name,
+        extracted.get("sector") or "private",
+        final_url,
+        title,
+        org,
+        deadline,
+        location=extracted.get("location") or "",
+        info=extracted.get("info") or "",
+        grade=extracted.get("grade"),
+        closes=extracted.get("closes"),
+    )
+    row["scope"] = "public"
+    row["owner_id"] = None
+    row["origin_kind"] = "webhook"
+    row["trust"] = trust
+    row["trust_tier"] = verdict["trust_tier"]
+    row["scam_flags"] = verdict["flags"]
+    row["raw_excerpt"] = raw_text[:1800]
+    return row
+
+
 @app.post("/api/webhooks/ingest")
-async def webhook_ingest(req: Request, db=DB):
+async def webhook_ingest(req: Request):
     limit(("webhook", req.client.host), 60, 60)
     secret_key = (os.getenv("INGEST_WEBHOOK_SECRET") or "").strip()
     if not secret_key:
         raise HTTPException(503, "Webhook ingest is not configured on this server.")
     raw_body = await req.body()
-    if len(raw_body) > 128 * 1024:
+    if len(raw_body) > 256 * 1024:
         raise HTTPException(413, "Webhook payload too large.")
+
     sig_hdr = (req.headers.get("x-jobwatch-signature") or "").strip()
+    secret_hdr = (req.headers.get("x-jobwatch-secret") or "").strip()
     expected = (
         "sha256="
-        + hmac.new(secret_key.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+        + hmac.new(secret_key.encode(), raw_body, hashlib.sha256).hexdigest()
     )
-    if not sig_hdr or not hmac.compare_digest(sig_hdr, expected):
+    sig_ok = bool(sig_hdr) and hmac.compare_digest(sig_hdr, expected)
+    secret_ok = bool(secret_hdr) and hmac.compare_digest(secret_hdr, secret_key)
+    if not (sig_ok or secret_ok):
         raise HTTPException(401, "Invalid webhook signature.")
 
     try:
@@ -1019,6 +1126,74 @@ async def webhook_ingest(req: Request, db=DB):
     if not isinstance(payload, dict):
         raise HTTPException(400, "Expected JSON object payload.")
 
+    # Mode B: Apify run-succeeded webhook -> fetch dataset items outside DB write lock.
+    raw_items: list[dict] | None = None
+    resource = payload.get("resource")
+    if isinstance(resource, dict) and resource.get("defaultDatasetId"):
+        ds_id = str(resource["defaultDatasetId"]).strip()
+        if not _APIFY_DATASET_RE.fullmatch(ds_id):
+            raise HTTPException(400, "Invalid Apify dataset ID.")
+        apify_url = f"https://api.apify.com/v2/datasets/{ds_id}/items?clean=true&limit=25"
+        apify_tok = (os.getenv("APIFY_TOKEN") or "").strip()
+        extra_headers = {"Authorization": f"Bearer {apify_tok}"} if apify_tok else {}
+        try:
+            with net_guard.new_safe_client(timeout=15.0) as client:
+                if extra_headers:
+                    client.headers.update(extra_headers)
+                _, body, _ = net_guard.safe_fetch(
+                    client,
+                    apify_url,
+                    max_bytes=2 * 1024 * 1024,
+                    allowed_types=("application/json",),
+                )
+            parsed = json.loads(body.decode("utf-8"))
+            raw_items = [x for x in parsed if isinstance(x, dict)] if isinstance(parsed, list) else []
+        except (net_guard.UnsafeURL, httpx.HTTPError, ValueError) as exc:
+            raise HTTPException(502, f"Could not fetch Apify dataset: {type(exc).__name__}")
+    elif isinstance(payload.get("items"), list):
+        raw_items = [x for x in payload["items"] if isinstance(x, dict)]
+    elif isinstance(payload.get("data"), list):
+        raw_items = [x for x in payload["data"] if isinstance(x, dict)]
+    elif payload.get("text") or payload.get("message"):
+        raw_items = [payload]
+
+    if raw_items is not None:
+        # shortcut: cap at 25 posts per webhook to keep sync request bounded; queue async if larger.
+        rows_to_save = []
+        skipped = 0
+        scams_blocked = 0
+        for item in raw_items[:25]:
+            parsed_row = _parse_social_webhook_item(item)
+            if parsed_row is None:
+                skipped += 1
+            elif parsed_row.get("_scam"):
+                scams_blocked += 1
+            else:
+                rows_to_save.append(parsed_row)
+
+        ingested = 0
+        merged = 0
+        job_ids = []
+        with Session.begin() as db:
+            for row in rows_to_save:
+                job, is_new, was_merged = dedup.upsert_canonical_job(db, row)
+                job_ids.append(job.id)
+                if is_new:
+                    ingested += 1
+                elif was_merged:
+                    merged += 1
+        if ingested:
+            worker.match_all()
+        return {
+            "ok": True,
+            "ingested": ingested,
+            "merged": merged,
+            "skipped": skipped,
+            "scams_blocked": scams_blocked,
+            "job_ids": job_ids,
+        }
+
+    # Mode A: Structured single-job webhook payload (existing contract).
     title = str(payload.get("title") or "").strip()
     org = str(payload.get("org") or "").strip()
     deadline_raw = str(payload.get("deadline") or "").strip()
@@ -1065,8 +1240,8 @@ async def webhook_ingest(req: Request, db=DB):
     row["trust_tier"] = verdict["trust_tier"]
     row["scam_flags"] = verdict["flags"]
 
-    job, _is_new, was_merged = dedup.upsert_canonical_job(db, row)
-    db.commit()
+    with Session.begin() as db:
+        job, _is_new, was_merged = dedup.upsert_canonical_job(db, row)
     return {"ok": True, "job_id": job.id, "merged": was_merged}
 
 

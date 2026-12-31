@@ -1080,3 +1080,84 @@ def test_low3_jsonld_rejects_embedded_credentials_in_url():
     )
     assert len(rows) == 1
     assert rows[0]["url"] == "https://safecorp.example/careers"
+
+
+def test_apify_and_meta_graph_webhook_ingest(monkeypatch):
+    m = _mods()
+    db, main, net_guard = m.db, m.main, m.net_guard
+    monkeypatch.setenv("INGEST_WEBHOOK_SECRET", "apify-secret-xyz")
+    d = future_day(15)
+
+    apify_items = [
+        {
+            "pageName": "SujogNow Jobs",
+            "url": "https://www.facebook.com/sujognowjobs/posts/1001",
+            "text": (
+                f"HIRING | Management Trainee Officer (MTO) | Shahjalal Islami Bank PLC\n"
+                f"Location: Dhaka\nApplication Deadline: {d}"
+            ),
+        },
+        {
+            "pageName": "SujogNow Jobs",
+            "url": "https://www.facebook.com/sujognowjobs/posts/1002",
+            "text": f"Urgent Typing Job! Send 500 tk via bKash personal to register. Deadline: {d}",
+        },
+        {
+            "pageName": "SujogNow Jobs",
+            "url": "https://www.facebook.com/sujognowjobs/posts/1003",
+            "text": "Good morning everyone, hope you have a great Friday ahead in Dhaka!",
+        },
+    ]
+
+    def fake_safe_fetch(client, url, **kwargs):
+        assert "api.apify.com/v2/datasets/ds_fb_12345/items" in url
+        return url, json.dumps(apify_items).encode(), "application/json"
+
+    monkeypatch.setattr(net_guard, "safe_fetch", fake_safe_fetch)
+
+    raw_client = TestClient(main.app, base_url=HOST)
+    bad = raw_client.post(
+        "/api/webhooks/ingest",
+        headers={"X-JobWatch-Secret": "wrong"},
+        json={"resource": {"defaultDatasetId": "ds_fb_12345"}},
+    )
+    assert bad.status_code == 401
+
+    ok = raw_client.post(
+        "/api/webhooks/ingest",
+        headers={"X-JobWatch-Secret": "apify-secret-xyz"},
+        json={"resource": {"defaultDatasetId": "ds_fb_12345"}},
+    )
+    assert ok.status_code == 200, ok.text
+    body = ok.json()
+    assert body["ingested"] == 1
+    assert body["scams_blocked"] == 1
+    assert body["skipped"] == 1
+
+    with db.Session() as s:
+        job = s.get(db.Job, body["job_ids"][0])
+        assert job is not None
+        assert job.title == "Management Trainee Officer (MTO)"
+        assert job.org == "Shahjalal Islami Bank PLC"
+        assert job.source == "SujogNow Jobs"
+        assert job.trust_tier == "social"
+        assert job.deadline == d
+
+    meta_ok = raw_client.post(
+        "/api/webhooks/ingest",
+        headers={"X-JobWatch-Secret": "apify-secret-xyz"},
+        json={
+            "data": [
+                {
+                    "source": "JobWatch Official Page",
+                    "permalink_url": "https://www.facebook.com/jobwatchbd/posts/555",
+                    "message": (
+                        f"Position: Junior Backend Engineer\nCompany: Dhaka Cloud\n"
+                        f"Location: Dhaka\nDeadline: {d}"
+                    ),
+                }
+            ]
+        },
+    )
+    assert meta_ok.status_code == 200, meta_ok.text
+    assert meta_ok.json()["ingested"] == 1

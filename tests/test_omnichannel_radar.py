@@ -1100,12 +1100,17 @@ def test_apify_and_meta_graph_webhook_ingest(monkeypatch):
         {
             "pageName": "SujogNow Jobs",
             "url": "https://www.facebook.com/sujognowjobs/posts/1002",
-            "text": f"Urgent Typing Job! Send 500 tk via bKash personal to register. Deadline: {d}",
+            "text": f"Urgent Hiring! Typing Job! Send 500 tk via bKash personal to register. Deadline: {d}",
         },
         {
             "pageName": "SujogNow Jobs",
             "url": "https://www.facebook.com/sujognowjobs/posts/1003",
-            "text": "Good morning everyone, hope you have a great Friday ahead in Dhaka!",
+            "text": "2026 just popped. Hello, 2027! New goals. New internships. Happy New Year from Team Fresherz!",
+        },
+        {
+            "pageName": "SujogNow Jobs",
+            "url": "https://www.facebook.com/sujognowjobs/posts/1004",
+            "text": "পলাশের CV-র প্রথম পাতার অর্ধেকটাই ছিল বাবার নাম। জব পোস্টে চাইলে তবেই দাও, খালি জায়গায় প্রজেক্ট তোলো।",
         },
     ]
 
@@ -1132,7 +1137,7 @@ def test_apify_and_meta_graph_webhook_ingest(monkeypatch):
     body = ok.json()
     assert body["ingested"] == 1
     assert body["scams_blocked"] == 1
-    assert body["skipped"] == 1
+    assert body["skipped"] == 2
 
     with db.Session() as s:
         job = s.get(db.Job, body["job_ids"][0])

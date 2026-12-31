@@ -1000,6 +1000,16 @@ def employer_post_job(data: EmployerPostInput, req: Request, u=OPTIONAL, db=DB):
 
 
 _APIFY_DATASET_RE = re.compile(r"[A-Za-z0-9_-]{6,64}")
+_SOCIAL_HIRING_RE = re.compile(
+    r"(?:\b(?:we(?:'re| are)\s+hiring|urgent\s+hiring|now\s+hiring|"
+    r"job\s+circular|vacancy|vacancies|is\s+hiring|is\s+looking\s+for|is\s+recruiting|"
+    r"application\s+deadline|last\s+date\s+to\s+apply|"
+    r"how\s+to\s+apply|apply\s+(?:now|here|online|before|by)|send\s+your\s+cv)\b|"
+    r"\b(?:hiring|position|job\s+title)\s*[:|!\-]|"
+    r"নিয়োগ\s*বিজ্ঞপ্তি|নিয়োগ\s*বিজ্ঞপ্তি|আবেদনের\s*শেষ|আবেদন\s*করুন|পদে\s*নিয়োগ|পদে\s*নিয়োগ|"
+    r"লোক\s*নিয়োগ|জনবল\s*নিয়োগ)",
+    re.IGNORECASE,
+)
 
 
 def _parse_social_webhook_item(item: dict) -> dict | None:
@@ -1007,7 +1017,7 @@ def _parse_social_webhook_item(item: dict) -> dict | None:
     raw_text = str(
         item.get("text") or item.get("message") or item.get("postText") or ""
     ).strip()
-    if len(raw_text) < 40 or not dynamic_sources._TG_JOB_SIGNAL_RE.search(raw_text):
+    if len(raw_text) < 40 or not _SOCIAL_HIRING_RE.search(raw_text):
         return None
     raw_url = str(
         item.get("url")
@@ -1133,7 +1143,7 @@ async def webhook_ingest(req: Request):
         ds_id = str(resource["defaultDatasetId"]).strip()
         if not _APIFY_DATASET_RE.fullmatch(ds_id):
             raise HTTPException(400, "Invalid Apify dataset ID.")
-        apify_url = f"https://api.apify.com/v2/datasets/{ds_id}/items?clean=true&limit=25"
+        apify_url = f"https://api.apify.com/v2/datasets/{ds_id}/items?clean=true&limit=50"
         apify_tok = (os.getenv("APIFY_TOKEN") or "").strip()
         extra_headers = {"Authorization": f"Bearer {apify_tok}"} if apify_tok else {}
         try:
@@ -1158,11 +1168,11 @@ async def webhook_ingest(req: Request):
         raw_items = [payload]
 
     if raw_items is not None:
-        # shortcut: cap at 25 posts per webhook to keep sync request bounded; queue async if larger.
+        # shortcut: cap at 50 posts per webhook to keep sync request bounded; queue async if larger.
         rows_to_save = []
         skipped = 0
         scams_blocked = 0
-        for item in raw_items[:25]:
+        for item in raw_items[:50]:
             parsed_row = _parse_social_webhook_item(item)
             if parsed_row is None:
                 skipped += 1

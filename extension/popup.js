@@ -11,7 +11,13 @@ const el = {
   settingsSaved: document.getElementById("settingsSaved"),
   captureMode: document.getElementById("captureMode"),
   clipForm: document.getElementById("clipForm"),
+  scanPostsBtn: document.getElementById("scanPostsBtn"),
   rereadBtn: document.getElementById("rereadBtn"),
+  batchPanel: document.getElementById("batchPanel"),
+  batchMeta: document.getElementById("batchMeta"),
+  batchList: document.getElementById("batchList"),
+  closeBatchBtn: document.getElementById("closeBatchBtn"),
+  sendBatchBtn: document.getElementById("sendBatchBtn"),
   jobTitle: document.getElementById("jobTitle"),
   jobUrl: document.getElementById("jobUrl"),
   jobText: document.getElementById("jobText"),
@@ -79,7 +85,71 @@ function warningText(code) {
   }
 }
 
-async function readActiveTab() {
+let scannedPosts = [];
+
+function updateBatchButton() {
+  const checked = el.batchList.querySelectorAll('input[type="checkbox"]:checked').length;
+  el.sendBatchBtn.disabled = checked === 0;
+  el.sendBatchBtn.textContent = "Send selected (" + checked + ")";
+}
+
+function renderBatchPosts(posts) {
+  scannedPosts = posts;
+  el.batchList.textContent = "";
+  if (!posts.length) {
+    el.batchPanel.style.display = "none";
+    setStatus("err", [
+      "No visible posts found. Scroll the Facebook/LinkedIn feed first, then click Scan posts.",
+    ]);
+    return;
+  }
+  el.batchMeta.textContent = posts.length + " visible post(s) found";
+  posts.forEach((post, idx) => {
+    const label = document.createElement("label");
+    label.className = "batch-item";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = Boolean(post.likelyJob);
+    cb.dataset.idx = String(idx);
+    cb.addEventListener("change", updateBatchButton);
+    const span = document.createElement("span");
+    span.textContent = post.preview + (post.likelyJob ? "" : " (non-job?)");
+    label.appendChild(cb);
+    label.appendChild(span);
+    el.batchList.appendChild(label);
+  });
+  el.batchPanel.style.display = "flex";
+  updateBatchButton();
+}
+
+async function sendCapture(server, token, payload) {
+  const response = await fetch(server + "/api/capture", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: "Bearer " + token,
+      "X-JobWatch": "1",
+    },
+    body: JSON.stringify(payload),
+  });
+  let data = {};
+  try {
+    data = await response.json();
+  } catch {
+    // Non-JSON error body
+  }
+  if (!response.ok) {
+    const detail = Array.isArray(data.detail)
+      ? data.detail[0] && data.detail[0].msg
+      : data.detail;
+    const err = new Error(detail || "Capture failed (HTTP " + response.status + ")");
+    err.status = response.status;
+    throw err;
+  }
+  return data;
+}
+
+async function readActiveTab(openBatch = false) {
   clearStatus();
   try {
     const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -114,9 +184,15 @@ async function readActiveTab() {
       } else {
         el.captureMode.textContent = "Page text";
       }
+      if (openBatch) {
+        renderBatchPosts(Array.isArray(data.posts) ? data.posts : []);
+      }
     }
   } catch {
     el.captureMode.textContent = "Manual";
+    if (openBatch) {
+      setStatus("err", ["Cannot read this tab. Open a Facebook, LinkedIn, or career page."]);
+    }
   }
 }
 
@@ -180,7 +256,72 @@ el.saveSettings.addEventListener("click", async () => {
 });
 
 el.rereadBtn.addEventListener("click", () => {
-  void readActiveTab();
+  void readActiveTab(false);
+});
+
+el.scanPostsBtn.addEventListener("click", () => {
+  void readActiveTab(true);
+});
+
+el.closeBatchBtn.addEventListener("click", () => {
+  el.batchPanel.style.display = "none";
+});
+
+el.sendBatchBtn.addEventListener("click", async () => {
+  clearStatus();
+  const server = normalizeServer(el.serverUrl.value);
+  const token = el.clipperToken.value.trim();
+  if (!isAllowedServer(server) || !token) {
+    el.settingsBox.open = true;
+    setStatus("err", [
+      !token
+        ? "Please paste your Personal Clipper Token first."
+        : "Server URL must use https:// or localhost.",
+    ]);
+    return;
+  }
+  const selected = Array.from(
+    el.batchList.querySelectorAll('input[type="checkbox"]:checked'),
+  )
+    .map((cb) => scannedPosts[Number(cb.dataset.idx)])
+    .filter(Boolean);
+  if (!selected.length) return;
+
+  await chrome.storage.local.set({ serverUrl: server, clipperToken: token });
+  el.sendBatchBtn.disabled = true;
+  el.submitBtn.disabled = true;
+  let ok = 0;
+  const errors = [];
+
+  for (let i = 0; i < selected.length; i++) {
+    el.sendBatchBtn.textContent = "Sending " + (i + 1) + "/" + selected.length + "…";
+    const post = selected[i];
+    const payload = {
+      text: post.text,
+      auto_remind: Boolean(el.autoRemind.checked),
+      submit_public: Boolean(el.submitPublic.checked),
+    };
+    if (post.url && /^https:\/\//i.test(post.url)) payload.url = post.url;
+    try {
+      await sendCapture(server, token, payload);
+      ok++;
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : "Capture failed");
+      if (err && (err.status === 401 || err.status === 403 || err.status === 429)) {
+        break;
+      }
+    }
+  }
+
+  el.submitBtn.disabled = false;
+  updateBatchButton();
+  if (ok > 0) {
+    const lines = ["Captured " + ok + " of " + selected.length + " post(s)."];
+    if (errors.length) lines.push("Stopped/failed: " + errors[0]);
+    setStatus("ok", lines, server + "/#saved");
+  } else {
+    setStatus("err", [errors[0] || "Could not capture selected posts."]);
+  }
 });
 
 el.clipForm.addEventListener("submit", async (e) => {
@@ -225,29 +366,7 @@ el.clipForm.addEventListener("submit", async (e) => {
     if (url) payload.url = url;
     if (title) payload.title = title;
 
-    const response = await fetch(server + "/api/capture", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: "Bearer " + token,
-        "X-JobWatch": "1",
-      },
-      body: JSON.stringify(payload),
-    });
-
-    let data = {};
-    try {
-      data = await response.json();
-    } catch {
-      // Non-JSON error body
-    }
-
-    if (!response.ok) {
-      const detail = Array.isArray(data.detail)
-        ? data.detail[0] && data.detail[0].msg
-        : data.detail;
-      throw new Error(detail || "Capture failed (HTTP " + response.status + ")");
-    }
+    const data = await sendCapture(server, token, payload);
 
     const job = data.job || {};
     const lines = [

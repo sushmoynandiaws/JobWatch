@@ -211,6 +211,31 @@
       .token-wrap input {
         flex: 1;
       }
+      .batch-list {
+        max-height: 185px;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .batch-item {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 6px 8px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .batch-item span {
+        overflow-wrap: anywhere;
+      }
+      .actions-row {
+        display: flex;
+        gap: 6px;
+      }
     </style>
   </head>
   <body>
@@ -256,8 +281,19 @@
 
       <form id="clipForm" class="panel">
         <div class="row">
-          <span class="muted">Review extracted Facebook / LinkedIn / page details</span>
-          <button id="rereadBtn" type="button">Re-read tab</button>
+          <span class="muted">Active page / post</span>
+          <div class="actions-row">
+            <button id="scanPostsBtn" type="button" class="soft">Scan posts</button>
+            <button id="rereadBtn" type="button">Re-read</button>
+          </div>
+        </div>
+        <div id="batchPanel" style="display: none; flex-direction: column; gap: 8px">
+          <div class="row">
+            <span id="batchMeta" class="muted"></span>
+            <button id="closeBatchBtn" type="button">Close</button>
+          </div>
+          <div id="batchList" class="batch-list"></div>
+          <button id="sendBatchBtn" type="button" class="primary">Send selected</button>
         </div>
         <label>
           Optional title override

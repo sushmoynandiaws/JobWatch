@@ -117,8 +117,10 @@ def download_telegram_file(file_path: str, max_bytes: int = 6 * 1024 * 1024) -> 
     if urlsplit(url).hostname != "api.telegram.org":
         raise ValueError("Unexpected Telegram file host.")
     buf = bytearray()
-    with httpx.Client(trust_env=False, timeout=20) as client:
-        with client.stream("GET", url, follow_redirects=False) as resp:
+    with (
+        httpx.Client(trust_env=False, timeout=20) as client,
+        client.stream("GET", url, follow_redirects=False) as resp,
+    ):
             resp.raise_for_status()
             cl = resp.headers.get("content-length")
             if cl and cl.isdigit() and int(cl) > max_bytes:

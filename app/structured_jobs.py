@@ -35,7 +35,7 @@ def _parse_iso_deadline(raw) -> tuple[str | None, int | None]:
         return None, None
     # Try full ISO datetime first (e.g. 2027-06-15T23:59:59+06:00 or ...Z)
     try:
-        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(s)
         if dt.tzinfo is not None:
             dt_dh = dt.astimezone(DH)
             return dt_dh.date().isoformat(), int(dt_dh.timestamp())
@@ -62,9 +62,7 @@ def _collect_job_postings(obj, out: list[dict]) -> None:
         return
     raw_type = obj.get("@type")
     is_job = False
-    if isinstance(raw_type, str) and raw_type.strip().lower() == "jobposting":
-        is_job = True
-    elif isinstance(raw_type, list) and any(
+    if isinstance(raw_type, str) and raw_type.strip().lower() == "jobposting" or isinstance(raw_type, list) and any(
         isinstance(t, str) and t.strip().lower() == "jobposting" for t in raw_type
     ):
         is_job = True
@@ -179,7 +177,7 @@ def extract_jsonld_jobs(
 
     soup = BeautifulSoup(html, "html.parser")
     postings: list[dict] = []
-    for script in soup.find_all("script", attrs={"type": re.compile(r"ld\+json", re.I)}):
+    for script in soup.find_all("script", attrs={"type": re.compile(r"ld\+json", re.IGNORECASE)}):
         raw = (script.string or script.get_text() or "").strip()
         if not raw or len(raw) > 512_000:
             continue

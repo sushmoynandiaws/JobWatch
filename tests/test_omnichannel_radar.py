@@ -8,7 +8,7 @@ import os
 import sqlite3
 import sys
 import tempfile
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -332,7 +332,7 @@ def test_telegram_channel_source_cursor_scam_and_ocr(monkeypatch):
         </div>
       </div>
     </body></html>
-    """.encode("utf-8")
+    """.encode()
 
     def fake_safe_fetch(client, url, **kwargs):
         url = net_guard.validate_public_url(url)
@@ -396,7 +396,7 @@ def test_google_alerts_rss_unwrapping_and_ssrf_block(monkeypatch):
         <link href="https://www.google.com/url?url=http%3A%2F%2F127.0.0.1%2Fadmin"/>
         <content>Deadline: {d}</content>
       </entry>
-    </feed>""".encode("utf-8")
+    </feed>""".encode()
 
     monkeypatch.setattr(
         net_guard,
@@ -946,7 +946,6 @@ def test_h1_scam_guard_negation_and_govbd_mobile_money_bypass():
 
 
 def test_h2_m3_exa_utc_timestamp_not_in_future_and_trust_env_false(monkeypatch):
-    from datetime import timezone
 
     m = _mods()
     db, search_providers = m.db, m.search_providers
@@ -975,9 +974,9 @@ def test_h2_m3_exa_utc_timestamp_not_in_future_and_trust_env_false(monkeypatch):
 
     assert len(seen_start) == 1
     parsed = datetime.strptime(seen_start[0], "%Y-%m-%dT%H:%M:%SZ").replace(
-        tzinfo=timezone.utc
+        tzinfo=UTC
     )
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.now(UTC)
     # Must NOT be in the future (catches Asia/Dhaka +06:00 formatted with 'Z' bug!)
     assert parsed <= now_utc
     assert (now_utc - parsed).total_seconds() >= 3600

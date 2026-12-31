@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import logging
 import re
 import subprocess
 from datetime import date, datetime, timedelta
@@ -331,8 +332,10 @@ def extract_post_fields(raw_text: str, source_url: str = "") -> tuple[dict, list
                     if ai_day:
                         extracted["deadline"] = ai_day
                         extracted["closes"] = ai_closes
-        except Exception:  # noqa: BLE001 - keep deterministic fields
-            pass
+        except Exception as exc:  # noqa: BLE001 - keep deterministic fields
+            logging.getLogger("jobwatch.capture").debug(
+                "Capture AI extraction fallback: %s", type(exc).__name__
+            )
 
     return extracted, warnings
 

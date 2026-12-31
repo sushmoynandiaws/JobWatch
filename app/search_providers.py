@@ -4,7 +4,7 @@ with shared TTL cache, automatic failover, and global daily budget guard."""
 import hashlib
 import logging
 import os
-from datetime import datetime, time, timedelta, timezone
+from datetime import UTC, datetime, time, timedelta
 from urllib.parse import urlsplit
 
 import httpx
@@ -73,9 +73,9 @@ def _provider_ready(provider: str) -> bool:
         return False
     if not _provider_api_key(provider):
         return False
-    if provider == "google_cse" and not (os.getenv("GOOGLE_CSE_ID") or "").strip():
-        return False
-    return True
+    return not (
+        provider == "google_cse" and not (os.getenv("GOOGLE_CSE_ID") or "").strip()
+    )
 
 
 def active_providers() -> list[str]:
@@ -208,7 +208,7 @@ def _call_upstream(
             if recency_hours is not None
             else timedelta(days=max(1, recency_days))
         )
-        start_iso = (datetime.now(timezone.utc) - delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+        start_iso = (datetime.now(UTC) - delta).strftime("%Y-%m-%dT%H:%M:%SZ")
         resp = _upstream_post(
             "https://api.exa.ai/search",
             headers={"x-api-key": key, "Content-Type": "application/json"},
@@ -444,7 +444,7 @@ def search_routed(
                 _save_cache(db, hashes[prov], prov, cleaned, hits, ts_done)
                 db.flush()
             return hits, False, prov
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             last_exc = exc
             if idx + 1 < len(providers) and _is_failover_error(exc):
                 log.warning(

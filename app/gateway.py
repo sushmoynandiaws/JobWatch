@@ -47,8 +47,7 @@ def _strip_fences(raw: str) -> str:
     text = raw.strip()
     if text.startswith("```"):
         text = text.removeprefix("```json").removeprefix("```JSON").removeprefix("```")
-        if text.endswith("```"):
-            text = text[:-3]
+        text = text.removesuffix("```")
     return text.strip()
 
 

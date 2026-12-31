@@ -1,5 +1,6 @@
 """Proactive AI Companion: application pipeline memory, auto-reminders, and smart briefings."""
 
+import logging
 import os
 from datetime import datetime, time, timedelta
 
@@ -23,6 +24,7 @@ from .sources import DH, today
 
 VALID_STATUSES = ("saved", "preparing", "applied", "interview", "dismissed")
 MAX_AUTO_TRACKED_NON_SAVED = 5
+log = logging.getLogger("jobwatch.companion")
 
 
 def auto_nudge_times(job) -> list[tuple[str, int, int]]:
@@ -338,8 +340,8 @@ def build_briefing(db, user) -> tuple[str, str] | None:
             )
             if polished and all(tok in polished.body for tok in required_tokens):
                 return polished.title, polished.body
-        except Exception:  # noqa: BLE001 - fall back to factual template
-            pass
+        except Exception as exc:  # noqa: BLE001 - fall back to factual template
+            log.debug("Briefing polish fallback: %s", type(exc).__name__)
 
     return title, body
 

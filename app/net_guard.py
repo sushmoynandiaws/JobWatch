@@ -57,7 +57,7 @@ def _is_public_ip(raw_ip: str) -> bool:
     mapped = getattr(ip, "ipv4_mapped", None)
     if mapped is not None:
         ip = mapped
-    if (
+    return not (
         ip.is_private
         or ip.is_loopback
         or ip.is_link_local
@@ -65,9 +65,7 @@ def _is_public_ip(raw_ip: str) -> bool:
         or ip.is_reserved
         or ip.is_unspecified
         or not ip.is_global
-    ):
-        return False
-    return True
+    )
 
 
 def resolve_host_ips(host: str) -> list[str]:

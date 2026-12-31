@@ -25,7 +25,7 @@ os.environ.update(
     TELEGRAM_BOT_TOKEN="",
     WORKERS="1",
 )
-from app import db, main, worker  # noqa: E402
+from app import db, main, worker
 
 src_db = root / "data/jobwatch.db"
 if src_db.exists():

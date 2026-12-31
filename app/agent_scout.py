@@ -181,8 +181,8 @@ def _node_plan_queries(state: ScoutState) -> dict:
                 ][:3]
                 if cleaned:
                     return {"queries": cleaned}
-        except Exception:  # noqa: BLE001 - fall back to deterministic query planner
-            pass
+        except Exception as exc:  # noqa: BLE001 - fall back to deterministic query planner
+            log.debug("Query planner fallback: %s", type(exc).__name__)
     return {"queries": _deterministic_queries(intent)}
 
 

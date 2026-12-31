@@ -772,9 +772,8 @@ def test_agentic_web_scout_cache_budget_quotas_and_pii(monkeypatch):
 
     # Global daily budget enforcement on a new uncached query
     monkeypatch.setenv("SEARCH_DAILY_BUDGET", "2")
-    with db.Session.begin() as tx:
-        with pytest.raises(search_providers.BudgetExceeded):
-            search_providers.search(tx, "brand new uncached query bangladesh")
+    with db.Session.begin() as tx, pytest.raises(search_providers.BudgetExceeded):
+        search_providers.search(tx, "brand new uncached query bangladesh")
 
     # Plan daily quota enforcement (limit pro to 1 run/day -> Pro A already ran once -> 403!)
     assert admin_c.put(

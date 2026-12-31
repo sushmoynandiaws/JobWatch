@@ -78,7 +78,7 @@ _TG_JOB_SIGNAL_RE = re.compile(
     r"নিয়োগ|নিয়োগ|বিজ্ঞপ্তি|চাকরি|পদের|আবেদন|বেতন|গ্রেড|যোগ্যতা)",
     re.IGNORECASE,
 )
-_BG_URL_RE = re.compile(r"background-image\s*:\s*url\(\s*['\"]?([^'\")]+)['\"]?\s*\)", re.I)
+_BG_URL_RE = re.compile(r"background-image\s*:\s*url\(\s*['\"]?([^'\")]+)['\"]?\s*\)", re.IGNORECASE)
 
 _EN_MONTHS = {
     "jan": 1,
@@ -663,7 +663,7 @@ def _fetch_rss(client, name: str, url: str, sector: str, config: dict):
 
 
 def _fetch_sitemap(client, name: str, url: str, sector: str, config: dict):
-    final_url, body, _ = net_guard.safe_fetch(client, url)
+    _, body, _ = net_guard.safe_fetch(client, url)
     root = _safe_xml_root(body)
     warnings: list[str] = []
     locs: list[str] = []
@@ -828,8 +828,7 @@ def _fetch_telegram_channel(client, name: str, sector: str, config: dict):
         msg_id = int(raw_id)
         if msg_id <= last_seen_id:
             continue
-        if msg_id > max_msg_id:
-            max_msg_id = msg_id
+        max_msg_id = max(max_msg_id, msg_id)
 
         text_node = wrap.select_one(".tgme_widget_message_text")
         msg_text = (

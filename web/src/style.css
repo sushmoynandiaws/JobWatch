@@ -1324,3 +1324,110 @@ dialog::backdrop {
 .admin .watchactions button {
   justify-content: center;
 }
+.tag svg {
+  width: 13px;
+  height: 13px;
+}
+.tag.official {
+  background: var(--wash);
+  color: var(--green);
+}
+.livebar {
+  background: #fff;
+  border: 1px solid #d5e5dc;
+  border-radius: 16px;
+  padding: 16px 18px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.livebar .line {
+  flex-wrap: wrap;
+}
+.livebar button {
+  white-space: normal;
+}
+.scamalert {
+  background: #fff1eb;
+  color: #a82a1f;
+  border: 1px solid #f2c8bc;
+  border-radius: 12px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.scamalert strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #a82a1f;
+}
+.scamalert p,
+.scamalert small {
+  color: #8b2319;
+  margin: 0;
+}
+.alsoseen {
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+.alsoseen a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+}
+.employerbtn {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  white-space: normal;
+  padding: 11px 14px;
+  background: #fff;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.employerbtn svg {
+  color: var(--green);
+}
+.tokenrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tokenbox {
+  flex: 1;
+  min-width: 0;
+  background: #fff;
+  border: 1px solid #cbe2d6;
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
+  color: var(--ink);
+}
+.presetgrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.presetcard {
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

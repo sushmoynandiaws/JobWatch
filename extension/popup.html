@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>JobWatch BD Clipper</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        --canvas: #faf9f7;
+        --surface: #ffffff;
+        --ink: #0f1419;
+        --secondary: #4a5561;
+        --muted: #626b76;
+        --green: #0a6e50;
+        --green-hover: #075940;
+        --wash: #e7f3ec;
+        --line: #e7e4de;
+        --field-line: #dcd8d0;
+      }
+      body {
+        margin: 0;
+        width: 376px;
+        background: var(--canvas);
+        color: var(--ink);
+        font: 13px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      header {
+        background: var(--surface);
+        border-bottom: 1px solid var(--line);
+        padding: 12px 16px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 16px;
+        font-weight: 700;
+        color: #004556;
+        letter-spacing: -0.02em;
+      }
+      .brand b {
+        color: var(--green);
+      }
+      .brand sup {
+        font-size: 9px;
+        color: var(--green);
+        margin-left: 2px;
+      }
+      main {
+        padding: 14px 16px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .panel {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--ink);
+      }
+      label.check {
+        flex-direction: row;
+        align-items: center;
+        gap: 8px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      input[type="text"],
+      input[type="url"],
+      input[type="password"],
+      textarea {
+        width: 100%;
+        border: 1px solid var(--field-line);
+        border-radius: 10px;
+        padding: 8px 10px;
+        background: var(--surface);
+        color: var(--ink);
+        font: 13px/1.5 inherit;
+      }
+      input:focus,
+      textarea:focus {
+        outline: 2px solid #208267;
+        outline-offset: 1px;
+        border-color: var(--green);
+      }
+      textarea {
+        resize: vertical;
+        min-height: 104px;
+      }
+      input[type="checkbox"] {
+        accent-color: var(--green);
+        width: 15px;
+        height: 15px;
+        margin: 0;
+        flex: none;
+      }
+      button {
+        font: 600 12.5px/1.4 inherit;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--surface);
+        color: var(--ink);
+        padding: 8px 12px;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+      }
+      button:hover:not(:disabled) {
+        background: #f4f9f6;
+        color: var(--green);
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      .primary {
+        background: var(--green);
+        color: #fff;
+        border-color: transparent;
+        padding: 10px 14px;
+      }
+      .primary:hover:not(:disabled) {
+        background: var(--green-hover);
+        color: #fff;
+      }
+      .soft {
+        background: var(--wash);
+        color: var(--green);
+        border-color: transparent;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .muted {
+        color: var(--muted);
+        font-size: 11.5px;
+      }
+      .pill {
+        background: var(--wash);
+        color: var(--green);
+        font-size: 11px;
+        font-weight: 600;
+        padding: 2px 8px;
+        border-radius: 20px;
+      }
+      .status {
+        border-radius: 10px;
+        padding: 10px 12px;
+        font-size: 12.5px;
+        display: none;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .status.ok {
+        display: flex;
+        background: var(--wash);
+        color: var(--ink);
+      }
+      .status.err {
+        display: flex;
+        background: #fff1eb;
+        color: #a82a1f;
+      }
+      .status a {
+        color: var(--green);
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .status a:hover {
+        text-decoration: underline;
+      }
+      details summary {
+        cursor: pointer;
+        font-weight: 600;
+        font-size: 12.5px;
+        color: var(--secondary);
+      }
+      .settings-body {
+        margin-top: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .token-wrap {
+        display: flex;
+        gap: 6px;
+      }
+      .token-wrap input {
+        flex: 1;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 40 40" aria-hidden="true">
+          <rect fill="#0a6e50" width="40" height="40" rx="12" />
+          <path d="M15 12V9h10v3M7 19v-4q0-2 2-2h22q2 0 2 2v13q0 2-2 2H9q-2 0-2-2v-2M6 22h8l3-4 4 8 4-7h8" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" />
+        </svg>
+        <span>Job<b>Watch</b><sup>BD</sup></span>
+      </div>
+      <span id="captureMode" class="pill">Clipper</span>
+    </header>
+    <main>
+      <details id="settingsBox" class="panel">
+        <summary>Connection settings (Server &amp; Token)</summary>
+        <div class="settings-body">
+          <label>
+            JobWatch BD Server URL
+            <input
+              id="serverUrl"
+              type="url"
+              placeholder="https://jobwatch-bd.onrender.com"
+            />
+          </label>
+          <label>
+            Personal Clipper Token
+            <div class="token-wrap">
+              <input
+                id="clipperToken"
+                type="password"
+                placeholder="Paste token from Account -> Browser Clipper"
+              />
+              <button id="toggleToken" type="button">Show</button>
+            </div>
+          </label>
+          <div class="row">
+            <span id="settingsSaved" class="muted"></span>
+            <button id="saveSettings" type="button" class="soft">Save settings</button>
+          </div>
+        </div>
+      </details>
+
+      <form id="clipForm" class="panel">
+        <div class="row">
+          <span class="muted">Review extracted Facebook / LinkedIn / page details</span>
+          <button id="rereadBtn" type="button">Re-read tab</button>
+        </div>
+        <label>
+          Optional title override
+          <input id="jobTitle" type="text" maxlength="160" placeholder="Auto-detected from post" />
+        </label>
+        <label>
+          Source URL
+          <input id="jobUrl" type="url" placeholder="https://…" />
+        </label>
+        <label>
+          Post text (select text on page for best accuracy)
+          <textarea
+            id="jobText"
+            maxlength="8000"
+            placeholder="Highlighted or visible hiring post text appears here…"
+          ></textarea>
+        </label>
+        <label class="check">
+          <input id="autoRemind" type="checkbox" checked />
+          Auto-remind before deadline (Pro)
+        </label>
+        <label class="check">
+          <input id="submitPublic" type="checkbox" />
+          Submit public circular for community review
+        </label>
+        <button id="submitBtn" type="submit" class="primary">
+          Clip to JobWatch BD
+        </button>
+      </form>
+
+      <div id="statusBox" class="status" role="status"></div>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

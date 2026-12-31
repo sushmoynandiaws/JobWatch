@@ -1,9 +1,11 @@
 import React, { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  AlertTriangle,
   ArrowRight,
   Bookmark,
   Bell,
+  BriefcaseBusiness,
   Search,
   UserRound,
   CalendarClock,
@@ -33,6 +35,7 @@ import "@fontsource-variable/inter";
 import "@fontsource-variable/noto-sans-bengali";
 import "./style.css";
 import {
+  ApiError,
   api,
   browserOn,
   datetime,
@@ -40,8 +43,11 @@ import {
   isHttpUrl,
   SAVED_STATUSES,
   savedStatusLabel,
+  scamFlagLabel,
   showNotice,
   subjectLabel,
+  toBnDigits,
+  type LiveSearchResult,
   type SavedMeta,
   type SavedStatus,
   type State,
@@ -52,10 +58,13 @@ import {
   Auth,
   CaptureForm,
   Channels,
+  ClipperSection,
+  EmployerPostForm,
   Modal,
   Preferences,
   ReminderForm,
   ScoutPanel,
+  type SharedPayload,
 } from "./Forms";
 import { Admin } from "./Admin";
 
@@ -70,9 +79,28 @@ type Panel =
   | "sources"
   | "capture"
   | "scout"
+  | "employer"
   | "";
 const readRoute = () => location.hash.slice(1) || "explore";
+function readShareParams(): SharedPayload | null {
+  const params = new URLSearchParams(location.search);
+  if (params.get("share") !== "1" && !params.has("share")) return null;
+  const title = (params.get("title") || "").trim();
+  let text = (params.get("text") || "").trim();
+  let url = (params.get("url") || "").trim();
+  if (!url && /^https?:\/\/\S+$/i.test(text)) {
+    url = text;
+    text = "";
+  }
+  history.replaceState(null, "", location.pathname + location.hash);
+  if (!title && !text && !url) return null;
+  return { title, text, url };
+}
 function ProvenanceTags({ job, t }: { job: Job; t: Translate }) {
+  const isOfficial = job.trust_tier === "official";
+  const isSocialTier = job.trust_tier === "social";
+  const seenCount = job.also_seen_on?.length || 0;
+  const hasScamFlags = Boolean(job.scam_flags?.length);
   const isScout =
     job.origin_kind === "agent_search" || job.source === "AI Web Scout";
   const isCaptured =
@@ -81,11 +109,46 @@ function ProvenanceTags({ job, t }: { job: Job; t: Translate }) {
     job.origin_kind === "community" || job.source === "Community Verified";
   const isPersonal = job.scope === "personal";
   const isUnverified = job.trust === "unverified";
-  if (!isScout && !isCaptured && !isCommunity && !isPersonal && !isUnverified) {
+  if (
+    !isOfficial &&
+    !isSocialTier &&
+    !seenCount &&
+    !hasScamFlags &&
+    !isScout &&
+    !isCaptured &&
+    !isCommunity &&
+    !isPersonal &&
+    !isUnverified
+  ) {
     return null;
   }
   return (
     <>
+      {isOfficial && (
+        <span className="tag official">
+          <ShieldCheck />
+          {t("অফিশিয়াল উৎস", "Official source")}
+        </span>
+      )}
+      {isSocialTier && (
+        <span className="tag caution">
+          {t("সোশ্যাল পোস্ট · যাচাই করুন", "Social post · verify")}
+        </span>
+      )}
+      {seenCount > 0 && (
+        <span className="tag verified">
+          {t(
+            `${toBnDigits(seenCount + 1)}টি উৎসে পাওয়া গেছে`,
+            `Seen on ${seenCount + 1} sources`,
+          )}
+        </span>
+      )}
+      {hasScamFlags && (
+        <span className="tag rejected">
+          <AlertTriangle />
+          {t("সতর্কতা", "Caution")}
+        </span>
+      )}
       {isScout && (
         <span className="tag scout">{t("AI ওয়েব স্কাউট", "AI Web Scout")}</span>
       )}
@@ -300,6 +363,13 @@ function App() {
     [sort, order] = useState("new");
   const [toast, tell] = useState(""),
     [busy, lock] = useState(false);
+  const [sharedCapture, setSharedCapture] = useState<SharedPayload | null>(() =>
+    readShareParams(),
+  );
+  const [liveBusy, setLiveBusy] = useState(false),
+    [liveResult, setLiveResult] = useState<LiveSearchResult | null>(null),
+    [liveErr, setLiveErr] = useState("");
+  const shareHandled = useRef(false);
   const timer = useRef(0),
     serial = useRef(0),
     active = useRef<number | undefined>(undefined);
@@ -365,6 +435,57 @@ function App() {
     document.documentElement.lang = bn ? "bn" : "en";
     localStorage.setItem("lang", bn ? "bn" : "en");
   }, [bn]);
+  useEffect(() => {
+    setLiveResult(null);
+    setLiveErr("");
+  }, [q]);
+  useEffect(() => {
+    if (!s || !sharedCapture || shareHandled.current) return;
+    shareHandled.current = true;
+    if (s.user) {
+      open("capture");
+    } else {
+      next("capture");
+      open("login");
+    }
+  }, [s, sharedCapture]);
+  async function runLiveSearch() {
+    const clean = q.trim();
+    if (clean.length < 2 || liveBusy) return;
+    setLiveBusy(true);
+    setLiveErr("");
+    setLiveResult(null);
+    try {
+      const res = await api<LiveSearchResult>(
+        "search/live",
+        "POST",
+        { query: clean, include_social: true },
+        60000,
+      );
+      setLiveResult(res);
+      await reload();
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 403) {
+        setLiveErr(
+          t(
+            "লাইভ ওয়েব ও সোশ্যাল সার্চ Pro প্ল্যানের সুবিধা অথবা আপনার দৈনিক কোটা পূর্ণ হয়েছে।",
+            "Live web & social search requires the Pro plan or your daily quota has been reached.",
+          ),
+        );
+      } else if (e instanceof ApiError && e.status === 503) {
+        setLiveErr(
+          t(
+            "এই সার্ভারে লাইভ ওয়েব সার্চ এখনও চালু করা হয়নি।",
+            "Live web search is not enabled on this server yet.",
+          ),
+        );
+      } else {
+        setLiveErr((e as Error).message);
+      }
+    } finally {
+      setLiveBusy(false);
+    }
+  }
   async function update(
     path: string,
     method: string,
@@ -869,6 +990,70 @@ function App() {
                       </label>
                     </div>
                   </div>
+                  {current === "explore" &&
+                    user &&
+                    q.trim().length >= 2 &&
+                    showing.length < 5 && (
+                      <div className="livebar">
+                        <div className="line flush">
+                          <div>
+                            <strong>
+                              {t(
+                                "স্থানীয় তালিকায় ফলাফল কম পাওয়া গেছে",
+                                "Few local listings matched",
+                              )}
+                            </strong>
+                            <small>
+                              {t(
+                                "ওয়েব ও পাবলিক সোশ্যাল পোস্ট থেকে এখনই যাচাইকৃত চাকরি খুঁজুন।",
+                                "Search the live web and public social posts for verified openings now.",
+                              )}
+                            </small>
+                          </div>
+                          <button
+                            type="button"
+                            className="soft"
+                            disabled={liveBusy}
+                            onClick={() => void runLiveSearch()}
+                          >
+                            <Sparkles />
+                            {liveBusy
+                              ? t("লাইভ খোঁজা হচ্ছে…", "Searching live…")
+                              : t(
+                                  "ওয়েব ও সোশ্যালে লাইভ খুঁজুন (AI)",
+                                  "Search live web & social (AI)",
+                                )}
+                          </button>
+                        </div>
+                        {liveErr && <p role="alert">{liveErr}</p>}
+                        {liveResult && (
+                          <div className="callout">
+                            <strong>
+                              {liveResult.found > 0
+                                ? t(
+                                    `লাইভ সার্চে ${toBnDigits(liveResult.found)}টি নতুন যাচাইকৃত পদ পাওয়া গেছে।`,
+                                    `Found ${liveResult.found} new verified opening(s) from live search.`,
+                                  )
+                                : t(
+                                    "লাইভ সার্চে নতুন কোনো যাচাইকৃত পদ পাওয়া যায়নি।",
+                                    "No new verified openings found in live search.",
+                                  )}
+                            </strong>
+                            {liveResult.providers_used?.length > 0 && (
+                              <small>
+                                {t("প্রোভাইডার", "Providers")} ·{" "}
+                                {liveResult.providers_used.join(", ")}
+                              </small>
+                            )}
+                            {(liveResult.warnings ?? []).map((w, i) => (
+                              <small key={i} className="caution">
+                                {w}
+                              </small>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   <div className="panel list">
                     {!showing.length &&
                       (current === "matches" && !hasProfile ? (
@@ -1134,6 +1319,17 @@ function App() {
                   </button>
                 </div>
               </section>
+              <button
+                type="button"
+                className="employerbtn"
+                onClick={() => open("employer")}
+              >
+                <BriefcaseBusiness />
+                {t(
+                  "নিয়োগদাতা? বিনামূল্যে চাকরি পোস্ট করুন",
+                  "Hiring? Post a job free",
+                )}
+              </button>
               <button className="plain status" onClick={() => open("sources")}>
                 <RefreshCw />
                 <span>
@@ -1149,7 +1345,12 @@ function App() {
         </>
       )}
       {panel && (
-        <Modal close={() => open("")}>
+        <Modal
+          close={() => {
+            if (panel === "capture") setSharedCapture(null);
+            open("");
+          }}
+        >
           {(panel === "login" || panel === "signup") && (
             <Auth
               {...props}
@@ -1184,9 +1385,23 @@ function App() {
             />
           )}
           {panel === "capture" && user && (
-            <CaptureForm {...props} onViewSaved={() => go("saved")} />
+            <CaptureForm
+              {...props}
+              initialShare={sharedCapture}
+              done={() => {
+                setSharedCapture(null);
+                open("");
+              }}
+              onViewSaved={() => {
+                setSharedCapture(null);
+                go("saved");
+              }}
+            />
           )}
           {panel === "scout" && user && <ScoutPanel {...props} />}
+          {panel === "employer" && (
+            <EmployerPostForm t={t} done={() => open("")} />
+          )}
           {panel === "detail" && selected && (
             <div className="form">
               <div className="meta">
@@ -1195,6 +1410,23 @@ function App() {
               </div>
               <h2 id="modal-heading">{selected.title}</h2>
               <h3>{selected.org}</h3>
+              {!!selected.scam_flags?.length && (
+                <div className="scamalert" role="alert">
+                  <strong>
+                    <AlertTriangle />
+                    {t("নিরাপত্তা সতর্কতা", "Safety warning")}
+                  </strong>
+                  <p>
+                    {t(
+                      "ব্যক্তিগত বিকাশ/নগদ/রকেট নম্বরে কখনোই আবেদন বা রেজিস্ট্রেশন ফি পাঠাবেন না। আবেদনের আগে নিয়োগদাতার অফিশিয়াল ওয়েবসাইট যাচাই করুন।",
+                      "Never send application or registration fees to personal bKash/Nagad/Rocket numbers. Verify directly with the employer before applying.",
+                    )}
+                  </p>
+                  {selected.scam_flags.map((flag, idx) => (
+                    <small key={idx}>• {scamFlagLabel(flag, t)}</small>
+                  ))}
+                </div>
+              )}
               {selected.reasons.length > 0 && !selected.blocked.length && (
                 <div className="matchline">
                   <Check />{" "}
@@ -1219,6 +1451,29 @@ function App() {
                 <section className="excerptbox">
                   <strong>{t("সংরক্ষিত মূল লেখা", "Captured excerpt")}</strong>
                   <blockquote>{selected.raw_excerpt}</blockquote>
+                </section>
+              )}
+              {!!selected.also_seen_on?.length && (
+                <section className="alsoseen">
+                  <strong>
+                    {t("অন্যান্য উৎসেও পাওয়া গেছে", "Also seen on")}
+                  </strong>
+                  <div className="meta">
+                    {selected.also_seen_on.map((entry, idx) =>
+                      isHttpUrl(entry.url) ? (
+                        <a
+                          key={idx}
+                          href={entry.url}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          {entry.source} <ExternalLink />
+                        </a>
+                      ) : (
+                        <span key={idx}>{entry.source}</span>
+                      ),
+                    )}
+                  </div>
                 </section>
               )}
               <div>
@@ -1412,6 +1667,7 @@ function App() {
                   {t("অ্যাডমিন কনসোল", "Admin console")}
                 </button>
               )}
+              <ClipperSection s={s} t={t} reload={reload} />
               <button
                 onClick={async () => {
                   if (await update("logout", "POST")) {

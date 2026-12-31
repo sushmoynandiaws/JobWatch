@@ -14,7 +14,15 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 
-from . import circular, companion, dynamic_sources, gateway, net_guard, search_providers
+from . import (
+    circular,
+    companion,
+    dynamic_sources,
+    gateway,
+    net_guard,
+    scam_guard,
+    search_providers,
+)
 from .db import (
     Analysis,
     CaptureEvent,
@@ -503,6 +511,16 @@ def capture(
             f"Daily social capture limit ({limit}/day) reached for your plan."
         )
 
+    verdict = scam_guard.evaluate(
+        title,
+        org,
+        info=info,
+        text=combined_text,
+        url=job_url,
+        source="Captured Post",
+        origin_kind="social_capture",
+    )
+
     job = db.get(Job, jid)
     ts = now()
     if not job:
@@ -524,6 +542,8 @@ def capture(
             owner_id=user.id,
             origin_kind="social_capture",
             trust=trust,
+            trust_tier=verdict["trust_tier"],
+            scam_flags=verdict["flags"],
             raw_excerpt=combined_text[:2000] if combined_text else None,
         )
         db.add(job)
@@ -539,6 +559,8 @@ def capture(
         job.closes = closes
         job.last_seen = ts
         job.trust = trust
+        job.trust_tier = verdict["trust_tier"]
+        job.scam_flags = verdict["flags"]
         if combined_text:
             job.raw_excerpt = combined_text[:2000]
 
@@ -611,6 +633,9 @@ def approve_submission(db, submission: SocialSubmission, admin_email: str) -> Jo
     pub_id = hashlib.sha256(pub_key.encode("utf-8")).hexdigest()[:24]
     ts = now()
 
+    pub_tier = scam_guard.trust_tier_for(
+        orig.url or "", source="Community Verified", origin_kind="community"
+    )
     pub = db.get(Job, pub_id)
     if not pub:
         pub = Job(
@@ -631,6 +656,8 @@ def approve_submission(db, submission: SocialSubmission, admin_email: str) -> Jo
             owner_id=None,
             origin_kind="community",
             trust="verified",
+            trust_tier=pub_tier,
+            scam_flags=list(orig.scam_flags or []),
             raw_excerpt=orig.raw_excerpt,
         )
         db.add(pub)
@@ -646,6 +673,7 @@ def approve_submission(db, submission: SocialSubmission, admin_email: str) -> Jo
         pub.closes = orig.closes
         pub.last_seen = ts
         pub.trust = "verified"
+        pub.trust_tier = pub_tier
 
     if orig.analysis and orig.analysis.pdf:
         pub_analysis = db.get(Analysis, pub_id) or Analysis(job_id=pub_id)

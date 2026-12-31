@@ -15,9 +15,11 @@ from sqlalchemy import func, or_, select, update
 from . import (
     circular,
     companion,
+    dedup,
     dynamic_sources,
     gateway,
     net_guard,
+    scam_guard,
     search_providers,
     social_capture,
 )
@@ -318,7 +320,30 @@ def _node_fetch_and_extract(state: ScoutState) -> dict:
                 final_url, body, ctype = net_guard.safe_fetch(client, url)
                 pages_read += 1
             except httpx.HTTPStatusError as exc:
-                if social_capture.is_social_login_wall(url, exc.response.status_code):
+                if hit.get("content"):
+                    fields, _ = social_capture.extract_post_fields(
+                        f"{hit.get('title', '')}\n{hit['content']}", source_url=url
+                    )
+                    if fields.get("deadline") and fields["deadline"] >= today():
+                        extracted.append(
+                            {
+                                "title": fields["title"] or hit.get("title", ""),
+                                "org": fields["org"],
+                                "sector": fields["sector"],
+                                "url": url,
+                                "deadline": fields["deadline"],
+                                "closes": fields["closes"],
+                                "location": fields["location"],
+                                "info": fields["info"],
+                                "grade": fields["grade"],
+                                "trust": "verified",
+                                "raw_excerpt": hit["content"][:900],
+                                "quote": hit["content"][:800],
+                                "method": "HTML",
+                                "page": 1,
+                            }
+                        )
+                elif social_capture.is_social_login_wall(url, exc.response.status_code):
                     cand = _extract_snippet_social(hit, default_sector)
                     if cand:
                         extracted.append(cand)
@@ -326,7 +351,31 @@ def _node_fetch_and_extract(state: ScoutState) -> dict:
                     warnings.append(f"HTTP {exc.response.status_code} on {url[:80]}")
                 continue
             except Exception as exc:  # noqa: BLE001 - isolate bad candidate page
-                warnings.append(f"Skipped {url[:80]}: {type(exc).__name__}")
+                if hit.get("content"):
+                    fields, _ = social_capture.extract_post_fields(
+                        f"{hit.get('title', '')}\n{hit['content']}", source_url=url
+                    )
+                    if fields.get("deadline") and fields["deadline"] >= today():
+                        extracted.append(
+                            {
+                                "title": fields["title"] or hit.get("title", ""),
+                                "org": fields["org"],
+                                "sector": fields["sector"],
+                                "url": url,
+                                "deadline": fields["deadline"],
+                                "closes": fields["closes"],
+                                "location": fields["location"],
+                                "info": fields["info"],
+                                "grade": fields["grade"],
+                                "trust": "verified",
+                                "raw_excerpt": hit["content"][:900],
+                                "quote": hit["content"][:800],
+                                "method": "HTML",
+                                "page": 1,
+                            }
+                        )
+                else:
+                    warnings.append(f"Skipped {url[:80]}: {type(exc).__name__}")
                 continue
 
             if ctype == "application/pdf" or ctype.startswith("image/"):
@@ -414,8 +463,6 @@ def _node_fetch_and_extract(state: ScoutState) -> dict:
 
 
 def _node_verify_and_persist(state: ScoutState) -> dict:
-    from . import worker
-
     cur_today = today()
     verified_rows: list[dict] = []
     meta_by_id: dict[str, dict] = {}
@@ -431,6 +478,17 @@ def _node_verify_and_persist(state: ScoutState) -> dict:
         if len(title) < 3 or len(org) < 2 or not deadline or deadline < cur_today:
             continue
         if not re.fullmatch(r"20\d{2}-\d{2}-\d{2}", deadline):
+            continue
+        verdict = scam_guard.evaluate(
+            title,
+            org,
+            info=item.get("info", ""),
+            text=item.get("raw_excerpt", ""),
+            url=url,
+            source="AI Web Scout",
+            origin_kind="agent_search",
+        )
+        if verdict["blocked"]:
             continue
         dedup_key = (normalize(org), normalize(title), deadline)
         if dedup_key in seen_keys:
@@ -453,6 +511,8 @@ def _node_verify_and_persist(state: ScoutState) -> dict:
         row["owner_id"] = None
         row["origin_kind"] = "agent_search"
         row["trust"] = item.get("trust", "verified")
+        row["trust_tier"] = verdict["trust_tier"]
+        row["scam_flags"] = verdict["flags"]
         if item.get("raw_excerpt"):
             row["raw_excerpt"] = str(item["raw_excerpt"])[:1000]
         verified_rows.append(row)
@@ -461,11 +521,14 @@ def _node_verify_and_persist(state: ScoutState) -> dict:
     if not verified_rows:
         return {"persisted_ids": []}
 
+    persisted_ids: list[str] = []
     with Session.begin() as wdb:
-        fresh = worker.save_rows(wdb, verified_rows)
         ts = now()
-        for job in fresh:
-            item = meta_by_id.get(job.id, {})
+        for row in verified_rows:
+            job, is_new, _merged = dedup.upsert_canonical_job(wdb, row)
+            if not job or not is_new:
+                continue
+            item = meta_by_id.get(row["id"], {})
             pdf_doc = {
                 "status": (
                     "review"
@@ -483,7 +546,7 @@ def _node_verify_and_persist(state: ScoutState) -> dict:
             analysis.pdf = pdf_doc
             analysis.checked = ts
             wdb.add(analysis)
-        persisted_ids = [j.id for j in fresh]
+            persisted_ids.append(job.id)
 
     return {"persisted_ids": persisted_ids}
 

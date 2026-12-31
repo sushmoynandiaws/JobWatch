@@ -34,7 +34,7 @@ jobs:
         run: uv run pytest -q
 
       - name: Run ruff lint
-        run: uvx ruff check app tests/test_platform_upgrades.py tests/browser_smoke.py
+        run: uvx ruff check app tests/test_omnichannel_radar.py tests/test_platform_upgrades.py tests/browser_smoke.py
 
   frontend:
     name: Frontend TypeCheck & Build

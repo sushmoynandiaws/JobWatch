@@ -16,7 +16,9 @@ from sqlalchemy import (
     create_engine,
     event,
     false,
+    func,
     inspect,
+    select,
     text,
     true,
 )
@@ -134,6 +136,11 @@ class Job(Base):
     trust = Column(
         String, nullable=False, default="verified", server_default=text("'verified'")
     )
+    trust_tier = Column(
+        String, nullable=False, default="portal", server_default=text("'portal'")
+    )
+    also_seen_on = Column(JSON, default=list)
+    scam_flags = Column(JSON, default=list)
     raw_excerpt = Column(String)
     analysis = relationship(
         "Analysis", uselist=False, lazy="selectin", cascade="all, delete-orphan"
@@ -300,6 +307,98 @@ class CaptureEvent(Base):
     created = Column(Integer, default=now, index=True)
 
 
+class RadarTopic(Base):
+    __tablename__ = "radar_topics"
+    id = Column(Integer, primary_key=True)
+    name = Column(String, nullable=False, unique=True)
+    query = Column(String, nullable=False)
+    sector = Column(
+        String, nullable=False, default="all", server_default=text("'all'")
+    )
+    include_social = Column(
+        Boolean, nullable=False, default=True, server_default=true()
+    )
+    cadence_hours = Column(
+        Integer, nullable=False, default=6, server_default=text("6")
+    )
+    enabled = Column(Boolean, nullable=False, default=True, server_default=true())
+    last_run = Column(Integer)
+    next_run = Column(Integer, index=True)
+    last_status = Column(String)
+    last_found = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    total_found = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    created = Column(Integer, default=now)
+
+
+class EmployerSubmission(Base):
+    __tablename__ = "employer_submissions"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(ForeignKey("users.id"), nullable=True)
+    contact_email = Column(String, nullable=False)
+    title = Column(String, nullable=False)
+    org = Column(String, nullable=False)
+    sector = Column(
+        String, nullable=False, default="private", server_default=text("'private'")
+    )
+    deadline = Column(String, nullable=False)
+    url = Column(String, nullable=False, default="", server_default=text("''"))
+    location = Column(String, nullable=False, default="", server_default=text("''"))
+    info = Column(String, nullable=False, default="", server_default=text("''"))
+    scam_flags = Column(JSON, default=list)
+    status = Column(
+        String, nullable=False, default="pending", server_default=text("'pending'")
+    )
+    reviewed_by = Column(String)
+    reviewed_at = Column(Integer)
+    created = Column(Integer, default=now)
+
+
+DEFAULT_RADAR_TOPICS = (
+    {
+        "name": "Govt & Teletalk Circulars",
+        "sector": "govt",
+        "include_social": False,
+        "cadence_hours": 6,
+        "query": '(site:teletalk.com.bd OR site:.gov.bd) ("নিয়োগ বিজ্ঞপ্তি" OR "job circular") Bangladesh',
+    },
+    {
+        "name": "Bangladesh Banks",
+        "sector": "govt",
+        "include_social": False,
+        "cadence_hours": 6,
+        "query": '(site:erecruitment.bb.org.bd OR "bank recruitment circular") Bangladesh',
+    },
+    {
+        "name": "BD Tech & Startups",
+        "sector": "private",
+        "include_social": False,
+        "cadence_hours": 6,
+        "query": '("software engineer" OR "developer" OR "AI engineer") hiring (Dhaka OR Bangladesh OR remote)',
+    },
+    {
+        "name": "Universities & Faculty",
+        "sector": "all",
+        "include_social": False,
+        "cadence_hours": 6,
+        "query": '("lecturer" OR "assistant professor") ("vacancy" OR "circular") university Bangladesh',
+    },
+    {
+        "name": "Public Facebook Hiring",
+        "sector": "all",
+        "include_social": True,
+        "cadence_hours": 6,
+        "query": 'site:facebook.com ("we are hiring" OR "urgent hiring" OR "নিয়োগ বিজ্ঞপ্তি") (Dhaka OR Bangladesh)',
+    },
+    {
+        "name": "Public LinkedIn BD",
+        "sector": "private",
+        "include_social": True,
+        "cadence_hours": 6,
+        "query": 'site:linkedin.com/posts ("hiring" OR "looking for") (Dhaka OR Bangladesh)',
+    },
+)
+
+
 PRO_DEFAULTS = {
     "reminder_limit": 0,
     "email": True,
@@ -353,6 +452,9 @@ def migrate(bind=None):
             ("owner_id", "INTEGER REFERENCES users(id)"),
             ("origin_kind", "VARCHAR NOT NULL DEFAULT 'feed'"),
             ("trust", "VARCHAR NOT NULL DEFAULT 'verified'"),
+            ("trust_tier", "VARCHAR NOT NULL DEFAULT 'portal'"),
+            ("also_seen_on", f"{json_type} DEFAULT '[]'"),
+            ("scam_flags", f"{json_type} DEFAULT '[]'"),
             ("raw_excerpt", "VARCHAR"),
         ],
         "saved": [
@@ -419,6 +521,18 @@ def init(bind=None):
             for k, v in PRO_DEFAULTS.items():
                 if k not in ("reminder_limit", "email", "telegram"):
                     setattr(pro, k, v)
+        topic_count = db.scalar(select(func.count(RadarTopic.id))) or 0
+        if topic_count == 0:
+            ts = now()
+            for idx, item in enumerate(DEFAULT_RADAR_TOPICS):
+                db.add(
+                    RadarTopic(
+                        **item,
+                        enabled=True,
+                        next_run=ts + idx * 600,
+                        created=ts,
+                    )
+                )
 
 
 def effective(u):

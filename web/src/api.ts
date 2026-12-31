@@ -16,6 +16,9 @@ export type Job = {
   scope?: "public" | "personal";
   origin_kind?: string;
   trust?: string;
+  trust_tier?: "official" | "portal" | "social";
+  also_seen_on?: { source: string; url: string }[];
+  scam_flags?: string[];
   raw_excerpt?: string | null;
   pdf: {
     status?: "evidence" | "review" | "error" | "no_attachment";
@@ -136,6 +139,47 @@ export type SubmissionItem = {
   raw_excerpt: string | null;
   status: string;
   created: number;
+  kind?: "community" | "employer";
+  submitter?: string;
+  scam_flags?: string[];
+};
+export type RadarTopic = {
+  id: number;
+  name: string;
+  query: string;
+  sector: string;
+  include_social: boolean;
+  cadence_hours: number;
+  enabled: boolean;
+  last_run: number | null;
+  next_run: number | null;
+  last_status: string | null;
+  last_found: number;
+  total_found: number;
+};
+export type SourcePreset = {
+  name: string;
+  kind: string;
+  url: string;
+  sector: string;
+  interval_min: number;
+  config: Record<string, unknown>;
+  description: string;
+};
+export type LiveSearchResult = {
+  ok: boolean;
+  found: number;
+  jobs: {
+    id: string;
+    title: string;
+    org: string;
+    deadline: string;
+    url: string;
+    source: string;
+    trust_tier: string;
+  }[];
+  providers_used: string[];
+  warnings: string[];
 };
 export type ScoutRun = {
   id: number;
@@ -227,7 +271,10 @@ export type State = {
     telegram: boolean;
     search?: boolean;
     search_provider?: string;
+    search_providers?: string[];
+    radar_enabled?: boolean;
   };
+  clipper_configured?: boolean;
   sources: SourceItem[];
 };
 export type Controls = {
@@ -236,6 +283,7 @@ export type Controls = {
   delivery: { channel: string; status: string; count: number }[];
   submissions?: SubmissionItem[];
   scout_stats?: ScoutStats;
+  radar_topics?: RadarTopic[];
 };
 export type Translate = (bn: string, en: string) => string;
 export const SAVED_STATUSES: SavedStatus[] = [
@@ -336,6 +384,57 @@ export function subjectLabel(subject: string, t: Translate) {
     ? t(bnSubjects[subject], subject)
     : subject;
 }
+export function scamFlagLabel(code: string, t: Translate) {
+  switch (code) {
+    case "payment_fee_demand":
+    case "fee_demand":
+    case "mobile_money_fee":
+    case "bkash_fee":
+      return t(
+        "আবেদন বা রেজিস্ট্রেশন ফি চাওয়ার ইঙ্গিত পাওয়া গেছে",
+        "Possible upfront fee or mobile-money request detected",
+      );
+    case "unrealistic_income_spam":
+    case "unrealistic_income":
+    case "daily_income_lure":
+      return t(
+        "অস্বাভাবিক দৈনিক আয়ের প্রলোভন পাওয়া গেছে",
+        "Unrealistic daily income claim detected",
+      );
+    case "mlm_referral":
+      return t(
+        "এমএলএম বা রেফারেল স্কিমের ইঙ্গিত রয়েছে",
+        "Possible MLM or referral-recruitment pattern",
+      );
+    case "missing_employer":
+      return t(
+        "প্রতিষ্ঠানের নাম বা অফিশিয়াল যোগাযোগ স্পষ্ট নয়",
+        "Employer identity or official contact is unclear",
+      );
+    case "shady_shortlink":
+    case "shady_link":
+    case "shortener_link":
+      return t(
+        "সন্দেহজনক বা শর্ট লিংক ব্যবহার করা হয়েছে",
+        "Suspicious or shortened external link detected",
+      );
+    case "personal_contact_only":
+      return t(
+        "শুধু ব্যক্তিগত নম্বর বা হোয়াটসঅ্যাপ/টেলিগ্রাম যোগাযোগ রয়েছে",
+        "Uses personal phone/WhatsApp/Telegram contact only",
+      );
+    default:
+      return code.replace(/_/g, " ");
+  }
+}
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
 export async function api<T = unknown>(
   path: string,
   method = "GET",
@@ -352,17 +451,17 @@ export async function api<T = unknown>(
   try {
     json = await response.json();
   } catch {
-    if (!response.ok) throw Error("Request failed");
+    if (!response.ok) throw new ApiError("Request failed", response.status);
   }
   if (!response.ok) {
     const detail = json.detail;
-    throw Error(
+    const msg =
       Array.isArray(detail) && detail[0]?.msg
         ? String(detail[0].msg)
         : typeof detail === "string" && detail
           ? detail
-          : "Request failed",
-    );
+          : "Request failed";
+    throw new ApiError(msg, response.status);
   }
   return json as T;
 }

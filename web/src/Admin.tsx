@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import {
+  AlertTriangle,
   Check,
   ExternalLink,
   Eye,
@@ -9,8 +10,10 @@ import {
   Pause,
   Play,
   Plus,
+  Radar,
   Radio,
   RefreshCw,
+  Sparkles,
   Trash2,
   Users,
   X,
@@ -20,10 +23,14 @@ import {
   dateLabel,
   datetime,
   isHttpUrl,
+  scamFlagLabel,
+  toBnDigits,
   watchStatusLabel,
   type Controls,
   type Plan,
+  type RadarTopic,
   type SourceItem,
+  type SourcePreset,
   type SourceTestResult,
   type State,
   type Translate,
@@ -37,7 +44,21 @@ type Save = (
   msg?: string,
 ) => Promise<boolean>;
 
-type AdminTab = "users" | "plans" | "sources" | "submissions" | "activity";
+type AdminTab =
+  | "users"
+  | "plans"
+  | "sources"
+  | "radar"
+  | "submissions"
+  | "activity";
+type DynamicKind =
+  | "rss"
+  | "sitemap"
+  | "ai_page"
+  | "search_query"
+  | "telegram_channel"
+  | "ats";
+type AtsProvider = "greenhouse" | "lever" | "ashby" | "workable";
 
 function normalizePlan(plan: Plan): Plan {
   return {
@@ -241,23 +262,79 @@ function AddSourceForm({
   save,
   t,
   onAdded,
+  initialPreset,
 }: {
   save: Save;
   t: Translate;
   onAdded: () => void;
+  initialPreset?: SourcePreset | null;
 }) {
   const [name, setName] = useState("");
-  const [kind, setKind] = useState<
-    "rss" | "sitemap" | "ai_page" | "search_query"
-  >("rss");
+  const [kind, setKind] = useState<DynamicKind>("rss");
   const [url, setUrl] = useState("");
   const [sector, setSector] = useState<"govt" | "private">("private");
   const [intervalMin, setIntervalMin] = useState(60);
   const [urlRegex, setUrlRegex] = useState("");
+  const [tgChannel, setTgChannel] = useState("");
+  const [atsProvider, setAtsProvider] = useState<AtsProvider>("greenhouse");
+  const [atsSlug, setAtsSlug] = useState("");
+  const [atsLocations, setAtsLocations] = useState(
+    "bangladesh,dhaka,remote,anywhere",
+  );
   const [enabled, setEnabled] = useState(true);
   const [testing, setTesting] = useState(false);
   const [testErr, setTestErr] = useState("");
   const [preview, setPreview] = useState<SourceTestResult | null>(null);
+
+  useEffect(() => {
+    if (!initialPreset) return;
+    const validKinds: DynamicKind[] = [
+      "rss",
+      "sitemap",
+      "ai_page",
+      "search_query",
+      "telegram_channel",
+      "ats",
+    ];
+    const k = validKinds.includes(initialPreset.kind as DynamicKind)
+      ? (initialPreset.kind as DynamicKind)
+      : "rss";
+    const cfg = initialPreset.config || {};
+    setName(initialPreset.name || "");
+    setKind(k);
+    setSector(initialPreset.sector === "govt" ? "govt" : "private");
+    setIntervalMin(initialPreset.interval_min || 60);
+    setUrl(
+      k === "search_query"
+        ? String(cfg.query || initialPreset.url || "")
+        : initialPreset.url || "",
+    );
+    setUrlRegex(String(cfg.pattern || cfg.url_pattern || ""));
+    setTgChannel(String(cfg.channel || ""));
+    const prov = String(cfg.provider || "greenhouse");
+    if (["greenhouse", "lever", "ashby", "workable"].includes(prov)) {
+      setAtsProvider(prov as AtsProvider);
+    }
+    setAtsSlug(String(cfg.board_token || cfg.token || cfg.slug || ""));
+    if (Array.isArray(cfg.locations) && cfg.locations.length) {
+      setAtsLocations(cfg.locations.join(","));
+    } else if (typeof cfg.location_filter === "string" && cfg.location_filter) {
+      setAtsLocations(cfg.location_filter);
+    } else {
+      setAtsLocations("bangladesh,dhaka,remote,anywhere");
+    }
+    setPreview(null);
+    setTestErr("");
+  }, [initialPreset]);
+
+  const noUrlKind =
+    kind === "search_query" || kind === "telegram_channel" || kind === "ats";
+
+  const cleanChannel = (raw: string) =>
+    raw
+      .trim()
+      .replace(/^https?:\/\/(?:www\.)?t\.me\/(?:s\/)?/i, "")
+      .replace(/\/+$/, "");
 
   const buildConfig = () => {
     const cfg: Record<string, unknown> = {};
@@ -268,16 +345,51 @@ function AddSourceForm({
     if (kind === "search_query" && url.trim()) {
       cfg.query = url.trim();
     }
+    if (kind === "telegram_channel" && tgChannel.trim()) {
+      cfg.channel = cleanChannel(tgChannel);
+    }
+    if (kind === "ats") {
+      const slug = atsSlug.trim();
+      const locList = atsLocations
+        .split(",")
+        .map((x) => x.trim())
+        .filter(Boolean);
+      cfg.provider = atsProvider;
+      cfg.token = slug;
+      cfg.board_token = slug;
+      cfg.slug = slug;
+      cfg.location_filter = locList.join(",");
+      cfg.locations = locList;
+    }
     return cfg;
   };
 
+  function validateSourceInput(): string | null {
+    if (kind === "search_query") {
+      if (!url.trim())
+        return t("সার্চ কুয়েরি লিখুন।", "Enter a search query first.");
+    } else if (kind === "telegram_channel") {
+      if (!cleanChannel(tgChannel))
+        return t(
+          "পাবলিক টেলিগ্রাম চ্যানেলের ইউজারনেম লিখুন (যেমন @bdjobcircular)।",
+          "Enter a public Telegram channel username (e.g. @bdjobcircular).",
+        );
+    } else if (kind === "ats") {
+      if (!atsSlug.trim())
+        return t(
+          "ATS বোর্ড টোকেন বা স্লাগ লিখুন।",
+          "Enter the ATS board token / slug.",
+        );
+    } else if (!url.trim()) {
+      return t("উৎসের HTTPS লিংক লিখুন।", "Enter a source URL first.");
+    }
+    return null;
+  }
+
   async function runPreview() {
-    if (!url.trim()) {
-      setTestErr(
-        kind === "search_query"
-          ? t("সার্চ কুয়েরি লিখুন।", "Enter a search query first.")
-          : t("উৎসের HTTPS লিংক লিখুন।", "Enter a source URL first."),
-      );
+    const errMsg = validateSourceInput();
+    if (errMsg) {
+      setTestErr(errMsg);
       return;
     }
     setTesting(true);
@@ -288,7 +400,7 @@ function AddSourceForm({
         "admin/sources/test",
         "POST",
         {
-          url: kind === "search_query" ? "" : url.trim(),
+          url: noUrlKind ? "" : url.trim(),
           kind,
           sector,
           config: buildConfig(),
@@ -315,13 +427,18 @@ function AddSourceForm({
       );
       return;
     }
+    const errMsg = validateSourceInput();
+    if (errMsg) {
+      setTestErr(errMsg);
+      return;
+    }
     setTestErr("");
     const ok = await save(
       "admin/sources",
       "POST",
       {
         name: cleanName,
-        url: kind === "search_query" ? "" : url.trim(),
+        url: noUrlKind ? "" : url.trim(),
         kind,
         sector,
         interval_min: Number(intervalMin),
@@ -334,15 +451,29 @@ function AddSourceForm({
       setName("");
       setUrl("");
       setUrlRegex("");
+      setTgChannel("");
+      setAtsSlug("");
+      setAtsLocations("bangladesh,dhaka,remote,anywhere");
       setPreview(null);
       setTestErr("");
       onAdded();
     }
   }
 
+  const presetInstructions =
+    typeof initialPreset?.config?.instructions === "string"
+      ? initialPreset.config.instructions.trim()
+      : "";
+
   return (
     <form className="subpanel form" onSubmit={(e) => void submit(e)}>
       <h3>{t("নতুন ডাইনামিক উৎস যুক্ত করুন", "Add dynamic source")}</h3>
+      {presetInstructions && (
+        <div className="callout">
+          <strong>{t("সেটআপ নির্দেশিকা", "Setup instructions")}</strong>
+          <span>{presetInstructions}</span>
+        </div>
+      )}
       <div className="cols">
         <label>
           {t("উৎসের নাম", "Source name")}
@@ -359,14 +490,9 @@ function AddSourceForm({
           <select
             value={kind}
             onChange={(e) => {
-              setKind(
-                e.target.value as
-                  | "rss"
-                  | "sitemap"
-                  | "ai_page"
-                  | "search_query",
-              );
+              setKind(e.target.value as DynamicKind);
               setPreview(null);
+              setTestErr("");
             }}
           >
             <option value="rss">{t("RSS ফিড", "RSS")}</option>
@@ -377,25 +503,89 @@ function AddSourceForm({
             <option value="search_query">
               {t("ওয়েব সার্চ কুয়েরি", "Web Search Query")}
             </option>
+            <option value="telegram_channel">
+              {t("পাবলিক টেলিগ্রাম চ্যানেল", "Public Telegram Channel")}
+            </option>
+            <option value="ats">
+              {t(
+                "ATS বোর্ড (Greenhouse / Lever / Ashby / Workable)",
+                "ATS Board — Greenhouse / Lever / Ashby / Workable",
+              )}
+            </option>
           </select>
         </label>
       </div>
-      <label>
-        {kind === "search_query"
-          ? t("সার্চ কুয়েরি", "Search query")
-          : t("উৎসের লিংক (HTTPS)", "Source URL (HTTPS)")}
-        <input
-          required
-          type={kind === "search_query" ? "text" : "url"}
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
-          placeholder={
-            kind === "search_query"
-              ? 'site:example.org "hiring" Bangladesh'
-              : "https://example.org/careers"
-          }
-        />
-      </label>
+      {kind === "telegram_channel" ? (
+        <label>
+          {t("পাবলিক টেলিগ্রাম চ্যানেল ইউজারনেম", "Public Telegram channel username")}
+          <input
+            required
+            value={tgChannel}
+            onChange={(e) => setTgChannel(e.target.value)}
+            placeholder="@bdjobcircular"
+          />
+          <small>
+            {t(
+              "শুধু পাবলিক টেলিগ্রাম চ্যানেল (t.me/s/username) সমর্থিত।",
+              "Only public Telegram channels (t.me/s/username) are supported.",
+            )}
+          </small>
+        </label>
+      ) : kind === "ats" ? (
+        <>
+          <div className="cols">
+            <label>
+              {t("ATS প্রোভাইডার", "ATS provider")}
+              <select
+                value={atsProvider}
+                onChange={(e) => setAtsProvider(e.target.value as AtsProvider)}
+              >
+                <option value="greenhouse">Greenhouse</option>
+                <option value="lever">Lever</option>
+                <option value="ashby">Ashby</option>
+                <option value="workable">Workable</option>
+              </select>
+            </label>
+            <label>
+              {t("বোর্ড টোকেন / স্লাগ", "Board token / slug")}
+              <input
+                required
+                value={atsSlug}
+                onChange={(e) => setAtsSlug(e.target.value)}
+                placeholder="company-slug"
+              />
+            </label>
+          </div>
+          <label>
+            {t(
+              "লোকেশন ফিল্টার (কমা দিয়ে আলাদা)",
+              "Location filter (comma separated)",
+            )}
+            <input
+              value={atsLocations}
+              onChange={(e) => setAtsLocations(e.target.value)}
+              placeholder="bangladesh,dhaka,remote,anywhere"
+            />
+          </label>
+        </>
+      ) : (
+        <label>
+          {kind === "search_query"
+            ? t("সার্চ কুয়েরি", "Search query")
+            : t("উৎসের লিংক (HTTPS)", "Source URL (HTTPS)")}
+          <input
+            required
+            type={kind === "search_query" ? "text" : "url"}
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder={
+              kind === "search_query"
+                ? 'site:example.org "hiring" Bangladesh'
+                : "https://example.org/careers"
+            }
+          />
+        </label>
+      )}
       <div className="cols">
         <label>
           {t("চাকরির ধরন", "Sector")}
@@ -520,6 +710,10 @@ function sourceKindLabel(kind: string | undefined, t: Translate) {
       return t("AI পেজ", "AI Page");
     case "search_query":
       return t("সার্চ কুয়েরি", "Search Query");
+    case "telegram_channel":
+      return t("টেলিগ্রাম চ্যানেল", "Telegram Channel");
+    case "ats":
+      return "ATS";
     default:
       return t("বিল্ট-ইন", "Built-in");
   }
@@ -538,19 +732,57 @@ export function Admin({
     [info, load] = useState<Controls>(),
     [q, search] = useState(""),
     [err, error] = useState(""),
-    [showAddSource, setShowAddSource] = useState(false);
+    [showAddSource, setShowAddSource] = useState(false),
+    [selectedPreset, setSelectedPreset] = useState<SourcePreset | null>(null),
+    [presets, setPresets] = useState<SourcePreset[]>([]),
+    [radarTopics, setRadarTopics] = useState<RadarTopic[] | null>(null),
+    [radarRunningId, setRadarRunningId] = useState<number | null>(null),
+    [radarMsg, setRadarMsg] = useState(""),
+    [radarErr, setRadarErr] = useState(""),
+    [showAddRadar, setShowAddRadar] = useState(false),
+    [rName, setRName] = useState(""),
+    [rQuery, setRQuery] = useState(""),
+    [rSector, setRSector] = useState<"all" | "govt" | "private">("all"),
+    [rCadence, setRCadence] = useState(12),
+    [rSocial, setRSocial] = useState(true),
+    [rEnabled, setREnabled] = useState(true);
 
   const reload = () =>
     api<Controls>("admin")
       .then((data) => {
         load(data);
+        if (data.radar_topics) setRadarTopics(data.radar_topics);
         error("");
       })
       .catch((e) => error((e as Error).message));
 
+  const loadPresets = () =>
+    api<SourcePreset[] | { presets?: SourcePreset[] }>("admin/presets")
+      .then((res) => {
+        const list = Array.isArray(res) ? res : res.presets || [];
+        setPresets(list);
+      })
+      .catch(() => setPresets([]));
+
+  const loadRadar = () =>
+    api<RadarTopic[] | { topics?: RadarTopic[] }>("admin/radar")
+      .then((res) => {
+        const list = Array.isArray(res) ? res : res.topics || [];
+        setRadarTopics(list);
+      })
+      .catch(() => {
+        // Fallback cleanly to info?.radar_topics if dedicated endpoint is absent
+      });
+
   useEffect(() => {
     void reload();
+    void loadPresets();
   }, []);
+
+  useEffect(() => {
+    if (tab === "sources") void loadPresets();
+    if (tab === "radar") void loadRadar();
+  }, [tab]);
 
   const save: Save = async (...args) => {
     const ok = await update(...args);
@@ -562,6 +794,8 @@ export function Admin({
   const pendingCount = submissions.filter((x) => x.status === "pending").length;
   const customSources = state.sources.filter((s) => s.custom);
   const builtinSources = state.sources.filter((s) => !s.custom);
+  const existingSourceNames = new Set(state.sources.map((s) => s.name));
+  const topics = radarTopics ?? info?.radar_topics ?? [];
 
   const navItems: {
     id: AdminTab;
@@ -572,6 +806,7 @@ export function Admin({
     { id: "users", label: t("ব্যবহারকারী", "Users"), Icon: Users },
     { id: "plans", label: t("প্ল্যান", "Plans"), Icon: Layers3 },
     { id: "sources", label: t("উৎস", "Sources"), Icon: Radio },
+    { id: "radar", label: t("রাডার", "Radar"), Icon: Radar },
     {
       id: "submissions",
       label: t("সাবমিশন", "Submissions"),
@@ -580,6 +815,83 @@ export function Admin({
     },
     { id: "activity", label: t("কার্যক্রম", "Activity"), Icon: History },
   ];
+
+  async function runRadarTopic(topic: RadarTopic) {
+    setRadarMsg("");
+    setRadarErr("");
+    setRadarRunningId(topic.id);
+    try {
+      type RadarRunPayload = {
+        found?: number;
+        merged?: number;
+        blocked_scams?: number;
+        error?: string | null;
+        status?: string;
+      };
+      const res = await api<
+        RadarRunPayload & {
+          ok?: boolean;
+          result?: RadarRunPayload;
+          topic?: RadarTopic;
+        }
+      >(`admin/radar/${topic.id}/run`, "POST", undefined, 60000);
+      await reload();
+      await loadRadar();
+      const runRes = res.result ?? res;
+      if (runRes.error || runRes.status === "error") {
+        setRadarErr(
+          runRes.error ||
+            t(
+              `"${topic.name}" রান ব্যর্থ হয়েছে।`,
+              `"${topic.name}" run failed.`,
+            ),
+        );
+      } else {
+        const found = runRes.found ?? 0;
+        const merged = runRes.merged ?? 0;
+        const blocked = runRes.blocked_scams ?? 0;
+        setRadarMsg(
+          t(
+            `"${topic.name}" রান সম্পন্ন — ${toBnDigits(found)}টি নতুন, ${toBnDigits(merged)}টি মার্জ, ${toBnDigits(blocked)}টি স্ক্যাম ব্লক।`,
+            `"${topic.name}" finished — ${found} new, ${merged} merged, ${blocked} scam(s) blocked.`,
+          ),
+        );
+      }
+    } catch (e) {
+      setRadarErr((e as Error).message);
+    } finally {
+      setRadarRunningId(null);
+    }
+  }
+
+  async function createRadarTopic(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setRadarMsg("");
+    setRadarErr("");
+    const ok = await save(
+      "admin/radar",
+      "POST",
+      {
+        name: rName.trim(),
+        query: rQuery.trim(),
+        sector: rSector,
+        include_social: rSocial,
+        cadence_hours: Number(rCadence),
+        enabled: rEnabled,
+      },
+      t("নতুন রাডার টপিক যুক্ত হয়েছে", "Radar topic created"),
+    );
+    if (ok) {
+      setRName("");
+      setRQuery("");
+      setRSector("all");
+      setRCadence(12);
+      setRSocial(true);
+      setREnabled(true);
+      setShowAddRadar(false);
+      await loadRadar();
+    }
+  }
 
   const activeTitle =
     navItems.find((item) => item.id === tab)?.label || t("অ্যাডমিন", "Admin");
@@ -616,6 +928,22 @@ export function Admin({
             s.config.query.trim() && (
               <small>
                 {t("কুয়েরি", "Query")}: {s.config.query}
+              </small>
+            )}
+          {s.kind === "telegram_channel" &&
+            typeof s.config?.channel === "string" &&
+            s.config.channel.trim() && (
+              <small>
+                {t("চ্যানেল", "Channel")}: {s.config.channel}
+              </small>
+            )}
+          {s.kind === "ats" &&
+            typeof s.config?.provider === "string" && (
+              <small>
+                ATS: {s.config.provider} /{" "}
+                {String(
+                  s.config.board_token || s.config.token || s.config.slug || "",
+                )}
               </small>
             )}
           <small>
@@ -750,7 +1078,10 @@ export function Admin({
                 type="button"
                 className="soft"
                 aria-expanded={showAddSource}
-                onClick={() => setShowAddSource(!showAddSource)}
+                onClick={() => {
+                  setSelectedPreset(null);
+                  setShowAddSource(!showAddSource);
+                }}
               >
                 <Plus />
                 {showAddSource
@@ -758,11 +1089,103 @@ export function Admin({
                   : t("নতুন ডাইনামিক উৎস যুক্ত করুন", "Add dynamic source")}
               </button>
             </div>
+            {presets.length > 0 && (
+              <div className="subsection">
+                <h3>
+                  {t(
+                    "প্রস্তাবিত বাংলাদেশি হাব (১ ক্লিকে যুক্ত করুন)",
+                    "Recommended BD Hubs (1-click presets)",
+                  )}
+                </h3>
+                <div className="presetgrid">
+                  {presets.map((preset) => {
+                    const exists = existingSourceNames.has(preset.name);
+                    const needsSetup =
+                      (["rss", "sitemap", "ai_page"].includes(preset.kind) &&
+                        !preset.url?.trim()) ||
+                      (preset.kind === "telegram_channel" &&
+                        !String(preset.config?.channel || "").trim()) ||
+                      (preset.kind === "ats" &&
+                        !String(
+                          preset.config?.board_token ||
+                            preset.config?.token ||
+                            preset.config?.slug ||
+                            "",
+                        ).trim());
+                    return (
+                      <div className="presetcard" key={preset.name}>
+                        <div className="meta">
+                          <strong>{preset.name}</strong>
+                          <span className="tag capture">
+                            {sourceKindLabel(preset.kind, t)}
+                          </span>
+                          <span className="tag personal">
+                            {preset.sector === "govt"
+                              ? t("সরকারি", "Govt")
+                              : t("বেসরকারি", "Non-govt")}
+                          </span>
+                        </div>
+                        <small>{preset.description}</small>
+                        <div className="watchactions">
+                          {(!needsSetup || exists) && (
+                            <button
+                              type="button"
+                              className="soft"
+                              disabled={exists}
+                              onClick={() =>
+                                void save(
+                                  "admin/sources",
+                                  "POST",
+                                  {
+                                    name: preset.name,
+                                    kind: preset.kind,
+                                    url: preset.url,
+                                    sector: preset.sector,
+                                    interval_min: preset.interval_min,
+                                    enabled: true,
+                                    config: preset.config || {},
+                                  },
+                                  t(
+                                    "প্রিসেট উৎস যুক্ত হয়েছে",
+                                    "Preset source added",
+                                  ),
+                                )
+                              }
+                            >
+                              {exists ? <Check /> : <Plus />}
+                              {exists
+                                ? t("যুক্ত আছে", "Added")
+                                : t("যুক্ত করুন", "Add")}
+                            </button>
+                          )}
+                          {!exists && (
+                            <button
+                              type="button"
+                              className={needsSetup ? "soft" : undefined}
+                              onClick={() => {
+                                setSelectedPreset(preset);
+                                setShowAddSource(true);
+                              }}
+                            >
+                              {t("কাস্টমাইজ", "Customize")}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             {showAddSource && (
               <AddSourceForm
                 save={save}
                 t={t}
-                onAdded={() => setShowAddSource(false)}
+                initialPreset={selectedPreset}
+                onAdded={() => {
+                  setSelectedPreset(null);
+                  setShowAddSource(false);
+                }}
               />
             )}
             {customSources.length > 0 && (
@@ -782,12 +1205,281 @@ export function Admin({
             </div>
           </div>
         )}
+        {tab === "radar" && (
+          <div className="panel form">
+            <p>
+              {t(
+                "স্বয়ংক্রিয় বাংলাদেশ রাডার নির্ধারিত সময় পর পর ওয়েব ও পাবলিক সোশ্যাল পোস্ট ঘুরে যাচাইকৃত বিজ্ঞপ্তি মূল ক্যাটালগে যুক্ত করে।",
+                "Autonomous BD Radar rotates across open-web and public social topics on a budget-safe schedule to keep the shared catalog fresh.",
+              )}
+            </p>
+            <div className="statgrid">
+              <div className="statcard">
+                <small>
+                  {t("সক্রিয় সার্চ প্রোভাইডার", "Active search providers")}
+                </small>
+                <strong>
+                  {state.config.search_providers?.length
+                    ? state.config.search_providers.join(", ")
+                    : state.config.search_provider ||
+                      info?.scout_stats?.provider ||
+                      "off"}
+                </strong>
+              </div>
+              <div className="statcard">
+                <small>{t("দৈনিক বাজেট", "Daily budget")}</small>
+                <strong>
+                  {info?.scout_stats?.queries_today ?? 0} /{" "}
+                  {info?.scout_stats?.daily_budget ?? 0}
+                </strong>
+              </div>
+              <div className="statcard">
+                <small>{t("রাডার স্ট্যাটাস", "Radar status")}</small>
+                <strong className={state.config.radar_enabled ? "green" : ""}>
+                  {state.config.radar_enabled
+                    ? t("চালু", "Enabled")
+                    : t("অপেক্ষমাণ", "Standby")}
+                </strong>
+              </div>
+            </div>
+            <div className="watchactions">
+              <button
+                type="button"
+                className="soft"
+                aria-expanded={showAddRadar}
+                onClick={() => setShowAddRadar(!showAddRadar)}
+              >
+                <Plus />
+                {showAddRadar
+                  ? t("ফর্ম বন্ধ করুন", "Hide form")
+                  : t("নতুন রাডার টপিক যুক্ত করুন", "Add Radar Topic")}
+              </button>
+            </div>
+            {showAddRadar && (
+              <form
+                className="subpanel form"
+                onSubmit={(e) => void createRadarTopic(e)}
+              >
+                <h3>{t("নতুন রাডার টপিক", "Add Radar Topic")}</h3>
+                <div className="cols">
+                  <label>
+                    {t("টপিকের নাম", "Topic name")}
+                    <input
+                      required
+                      maxLength={80}
+                      value={rName}
+                      onChange={(e) => setRName(e.target.value)}
+                      placeholder={t(
+                        "যেমন: সরকারি ও টেলিটক",
+                        "e.g. Govt & Teletalk",
+                      )}
+                    />
+                  </label>
+                  <label>
+                    {t("চাকরির ধরন", "Sector")}
+                    <select
+                      value={rSector}
+                      onChange={(e) =>
+                        setRSector(
+                          e.target.value as "all" | "govt" | "private",
+                        )
+                      }
+                    >
+                      <option value="all">{t("সব", "All")}</option>
+                      <option value="govt">{t("সরকারি", "Government")}</option>
+                      <option value="private">
+                        {t("বেসরকারি", "Non-government")}
+                      </option>
+                    </select>
+                  </label>
+                </div>
+                <label>
+                  {t("সার্চ কুয়েরি", "Search query")}
+                  <textarea
+                    required
+                    rows={2}
+                    maxLength={400}
+                    value={rQuery}
+                    onChange={(e) => setRQuery(e.target.value)}
+                    placeholder='site:teletalk.com.bd OR site:.gov.bd "নিয়োগ বিজ্ঞপ্তি"'
+                  />
+                </label>
+                <label>
+                  {t("ব্যবধান (ঘণ্টা)", "Cadence (hours)")}
+                  <select
+                    value={rCadence}
+                    onChange={(e) => setRCadence(Number(e.target.value))}
+                  >
+                    <option value={6}>{t("প্রতি ৬ ঘণ্টা", "Every 6h")}</option>
+                    <option value={12}>
+                      {t("প্রতি ১২ ঘণ্টা", "Every 12h")}
+                    </option>
+                    <option value={24}>
+                      {t("প্রতি ২৪ ঘণ্টা", "Every 24h")}
+                    </option>
+                    <option value={48}>
+                      {t("প্রতি ৪৮ ঘণ্টা", "Every 48h")}
+                    </option>
+                    <option value={72}>
+                      {t("প্রতি ৭২ ঘণ্টা", "Every 72h")}
+                    </option>
+                  </select>
+                </label>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={rSocial}
+                    onChange={(e) => setRSocial(e.target.checked)}
+                  />
+                  {t(
+                    "পাবলিক সোশ্যাল পোস্ট অন্তর্ভুক্ত করুন",
+                    "Include public social posts",
+                  )}
+                </label>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={rEnabled}
+                    onChange={(e) => setREnabled(e.target.checked)}
+                  />
+                  {t("যুক্ত করার পরপরই চালু রাখুন", "Enable immediately")}
+                </label>
+                <button className="primary" type="submit">
+                  <Sparkles />
+                  {t("রাডার টপিক সেভ করুন", "Save Radar Topic")}
+                </button>
+              </form>
+            )}
+            {radarErr && <p role="alert">{radarErr}</p>}
+            {radarMsg && <small className="green">{radarMsg}</small>}
+            {topics.length === 0 ? (
+              <div className="empty">
+                <Radar />
+                <h3>
+                  {t(
+                    "এখনও কোনো রাডার টপিক নেই",
+                    "No Radar topics configured yet",
+                  )}
+                </h3>
+              </div>
+            ) : (
+              topics.map((topic) => (
+                <div className="watchcard" key={topic.id}>
+                  <div className="line flush">
+                    <strong>{topic.name}</strong>
+                    <div className="meta">
+                      <span
+                        className={
+                          "tag " + (topic.enabled ? "scout" : "paused")
+                        }
+                      >
+                        {topic.enabled
+                          ? t("চালু", "Active")
+                          : t("বিরতিতে", "Paused")}
+                      </span>
+                      <span className="tag personal">
+                        {topic.sector === "govt"
+                          ? t("সরকারি", "Govt")
+                          : topic.sector === "private"
+                            ? t("বেসরকারি", "Non-govt")
+                            : t("সব", "All")}
+                      </span>
+                      {topic.include_social && (
+                        <span className="tag capture">
+                          {t("সোশ্যালসহ", "Social")}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <small>{topic.query}</small>
+                  <div className="meta">
+                    <span>
+                      {t(
+                        `প্রতি ${toBnDigits(topic.cadence_hours)} ঘণ্টা`,
+                        `Every ${topic.cadence_hours}h`,
+                      )}
+                    </span>
+                    <span>
+                      {topic.last_run
+                        ? t("শেষ রান", "Last run") +
+                          " · " +
+                          datetime(topic.last_run)
+                        : t("এখনও চলেনি", "Not run yet")}
+                    </span>
+                    {topic.last_status && (
+                      <span>
+                        {watchStatusLabel(topic.last_status, t)} ·{" "}
+                        {topic.last_found} {t("টি নতুন", "last")} ·{" "}
+                        {topic.total_found} {t("টি মোট", "total")}
+                      </span>
+                    )}
+                  </div>
+                  <div className="watchactions">
+                    <button
+                      type="button"
+                      className="soft"
+                      disabled={radarRunningId !== null}
+                      onClick={() => void runRadarTopic(topic)}
+                    >
+                      <Play />
+                      {radarRunningId === topic.id
+                        ? t("চলছে…", "Running…")
+                        : t("এখনই চালান", "Run now")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void save(
+                          `admin/radar/${topic.id}`,
+                          "PUT",
+                          { enabled: !topic.enabled },
+                          topic.enabled
+                            ? t("রাডার টপিক বিরতিতে রাখা হয়েছে", "Topic paused")
+                            : t("রাডার টপিক চালু হয়েছে", "Topic resumed"),
+                        ).then(() => loadRadar())
+                      }
+                    >
+                      {topic.enabled ? <Pause /> : <Play />}
+                      {topic.enabled
+                        ? t("বিরতি", "Pause")
+                        : t("চালু", "Resume")}
+                    </button>
+                    <button
+                      type="button"
+                      className="icon"
+                      aria-label={t("রাডার টপিক মুছুন", "Delete Radar topic")}
+                      onClick={() => {
+                        if (
+                          confirm(
+                            t(
+                              `"${topic.name}" রাডার টপিকটি মুছে ফেলবেন?`,
+                              `Delete Radar topic "${topic.name}"?`,
+                            ),
+                          )
+                        ) {
+                          void save(
+                            `admin/radar/${topic.id}`,
+                            "DELETE",
+                            undefined,
+                            t("রাডার টপিক মুছে ফেলা হয়েছে", "Topic deleted"),
+                          ).then(() => loadRadar());
+                        }
+                      }}
+                    >
+                      <Trash2 />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
         {tab === "submissions" && (
           <div className="panel form">
             <p>
               {t(
-                "ব্যবহারকারীরা পাবলিক বিজ্ঞপ্তি হিসেবে জমা দেওয়া পোস্টগুলো যাচাই করে অনুমোদন বা বাতিল করুন। অনুমোদন করলে এটি সবার তালিকায় যুক্ত হবে।",
-                "Review user-submitted public job posts. Approving publishes a verified copy to the shared catalog.",
+                "কমিউনিটি ও নিয়োগদাতাদের জমা দেওয়া পাবলিক বিজ্ঞপ্তিগুলো যাচাই করে অনুমোদন বা বাতিল করুন। অনুমোদন করলে এটি সবার তালিকায় যুক্ত হবে।",
+                "Review community and employer-submitted public job posts. Approving publishes a verified listing to the shared catalog.",
               )}
             </p>
             {submissions.length === 0 ? (
@@ -795,96 +1487,124 @@ export function Admin({
                 <FileCheck2 />
                 <h3>
                   {t(
-                    "এখনও কোনো কমিউনিটি সাবমিশন নেই",
-                    "No community submissions yet",
+                    "এখনও কোনো সাবমিশন নেই",
+                    "No pending submissions yet",
                   )}
                 </h3>
               </div>
             ) : (
-              submissions.map((sub) => (
-                <div className="subcard" key={sub.id}>
-                  <div className="line flush">
-                    <strong>{sub.title}</strong>
-                    <span
-                      className={
-                        "tag " +
-                        (sub.status === "approved"
-                          ? "verified"
-                          : sub.status === "rejected"
-                            ? "rejected"
-                            : "capture")
-                      }
-                    >
-                      {sub.status === "approved"
-                        ? t("অনুমোদিত", "Approved")
-                        : sub.status === "rejected"
-                          ? t("বাতিল", "Rejected")
-                          : t("অপেক্ষমাণ", "Pending")}
-                    </span>
+              submissions.map((sub) => {
+                const isEmployer = sub.kind === "employer";
+                const baseRoute = isEmployer
+                  ? `admin/employer-submissions/${sub.id}`
+                  : `admin/submissions/${sub.id}`;
+                return (
+                  <div className="subcard" key={(sub.kind || "community") + "-" + sub.id}>
+                    <div className="line flush">
+                      <strong>{sub.title}</strong>
+                      <div className="meta">
+                        <span
+                          className={
+                            "tag " + (isEmployer ? "official" : "capture")
+                          }
+                        >
+                          {isEmployer
+                            ? t("নিয়োগদাতা", "Employer")
+                            : t("কমিউনিটি", "Community")}
+                        </span>
+                        <span
+                          className={
+                            "tag " +
+                            (sub.status === "approved"
+                              ? "verified"
+                              : sub.status === "rejected"
+                                ? "rejected"
+                                : "personal")
+                          }
+                        >
+                          {sub.status === "approved"
+                            ? t("অনুমোদিত", "Approved")
+                            : sub.status === "rejected"
+                              ? t("বাতিল", "Rejected")
+                              : t("অপেক্ষমাণ", "Pending")}
+                        </span>
+                      </div>
+                    </div>
+                    <small>
+                      {sub.org} ·{" "}
+                      {sub.sector === "govt"
+                        ? t("সরকারি", "Government")
+                        : t("বেসরকারি", "Non-government")}{" "}
+                      · {t("শেষ সময়", "Deadline")} {dateLabel(sub.deadline)}
+                    </small>
+                    <small>
+                      {t("জমা দিয়েছেন", "Submitted by")}{" "}
+                      {sub.submitter || sub.user_email} ·{" "}
+                      {datetime(sub.created)}
+                    </small>
+                    {!!sub.scam_flags?.length && (
+                      <div className="meta">
+                        {sub.scam_flags.map((flag, idx) => (
+                          <span className="tag rejected" key={idx}>
+                            <AlertTriangle />
+                            {scamFlagLabel(flag, t)}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {sub.info && <p>{sub.info}</p>}
+                    {isHttpUrl(sub.url) && (
+                      <a href={sub.url} target="_blank" rel="noreferrer">
+                        {t("উৎসের লিংক দেখুন", "View source link")}{" "}
+                        <ExternalLink />
+                      </a>
+                    )}
+                    {sub.raw_excerpt && (
+                      <div className="excerptbox">
+                        <strong>{t("মূল লেখার অংশ", "Raw excerpt")}</strong>
+                        <blockquote>{sub.raw_excerpt}</blockquote>
+                      </div>
+                    )}
+                    {sub.status === "pending" && (
+                      <div className="watchactions">
+                        <button
+                          type="button"
+                          className="primary"
+                          onClick={() =>
+                            void save(
+                              `${baseRoute}/approve`,
+                              "POST",
+                              undefined,
+                              t(
+                                "সাবমিশন অনুমোদন করে পাবলিক করা হয়েছে",
+                                "Submission approved and published",
+                              ),
+                            )
+                          }
+                        >
+                          <Check />
+                          {t("অনুমোদন করুন", "Approve")}
+                        </button>
+                        <button
+                          type="button"
+                          className="danger"
+                          onClick={() =>
+                            void save(
+                              `${baseRoute}/reject`,
+                              "POST",
+                              undefined,
+                              t("সাবমিশন বাতিল করা হয়েছে", "Submission rejected"),
+                            )
+                          }
+                        >
+                          <X />
+                          {t("বাতিল করুন", "Reject")}
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  <small>
-                    {sub.org} ·{" "}
-                    {sub.sector === "govt"
-                      ? t("সরকারি", "Government")
-                      : t("বেসরকারি", "Non-government")}{" "}
-                    · {t("শেষ সময়", "Deadline")} {dateLabel(sub.deadline)}
-                  </small>
-                  <small>
-                    {t("জমা দিয়েছেন", "Submitted by")} {sub.user_email} ·{" "}
-                    {datetime(sub.created)}
-                  </small>
-                  {sub.info && <p>{sub.info}</p>}
-                  {isHttpUrl(sub.url) && (
-                    <a href={sub.url} target="_blank" rel="noreferrer">
-                      {t("উৎসের লিংক দেখুন", "View source link")}{" "}
-                      <ExternalLink />
-                    </a>
-                  )}
-                  {sub.raw_excerpt && (
-                    <div className="excerptbox">
-                      <strong>{t("মূল লেখার অংশ", "Raw excerpt")}</strong>
-                      <blockquote>{sub.raw_excerpt}</blockquote>
-                    </div>
-                  )}
-                  {sub.status === "pending" && (
-                    <div className="watchactions">
-                      <button
-                        type="button"
-                        className="primary"
-                        onClick={() =>
-                          void save(
-                            `admin/submissions/${sub.id}/approve`,
-                            "POST",
-                            undefined,
-                            t(
-                              "সাবমিশন অনুমোদন করে পাবলিক করা হয়েছে",
-                              "Submission approved and published",
-                            ),
-                          )
-                        }
-                      >
-                        <Check />
-                        {t("অনুমোদন করুন", "Approve")}
-                      </button>
-                      <button
-                        type="button"
-                        className="danger"
-                        onClick={() =>
-                          void save(
-                            `admin/submissions/${sub.id}/reject`,
-                            "POST",
-                            undefined,
-                            t("সাবমিশন বাতিল করা হয়েছে", "Submission rejected"),
-                          )
-                        }
-                      >
-                        <X />
-                        {t("বাতিল করুন", "Reject")}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         )}

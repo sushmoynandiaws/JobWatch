@@ -9,10 +9,13 @@ import {
 import {
   ArrowRight,
   Bell,
+  BriefcaseBusiness,
   CalendarClock,
   Check,
   ChevronDown,
+  Copy,
   ExternalLink,
+  KeyRound,
   Mail,
   Monitor,
   Pause,
@@ -704,25 +707,35 @@ export function Channels({ s, t, done, reload }: Props) {
 const MAX_CAPTURE_BYTES = 6 * 1024 * 1024;
 const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
+export type SharedPayload = {
+  title?: string;
+  text?: string;
+  url?: string;
+};
+
 export function CaptureForm({
   s,
   t,
   done,
   reload,
   onViewSaved,
-}: Props & { onViewSaved?: () => void }) {
+  initialShare,
+}: Props & {
+  onViewSaved?: () => void;
+  initialShare?: SharedPayload | null;
+}) {
   const plan = s.plans.find((p) => p.id === s.user!.plan);
   const canAutoRemind = Boolean(plan?.auto_reminders);
   const quotas = s.quotas;
   const capturesLimit =
     quotas?.social_captures_limit ?? plan?.social_captures_per_day ?? 0;
   const capturesUsed = quotas?.social_captures_used ?? 0;
-  const [text, setText] = useState("");
-  const [url, setUrl] = useState("");
+  const [text, setText] = useState(initialShare?.text || "");
+  const [url, setUrl] = useState(initialShare?.url || "");
   const [imageBase64, setImageBase64] = useState("");
   const [fileName, setFileName] = useState("");
   const [fileError, setFileError] = useState("");
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(initialShare?.title || "");
   const [org, setOrg] = useState("");
   const [sector, setSector] = useState("");
   const [deadline, setDeadline] = useState("");
@@ -906,7 +919,17 @@ export function CaptureForm({
       <h2 id="modal-heading">
         {t("ফেসবুক বা সোশ্যাল পোস্ট যুক্ত করুন", "Capture FB / Social Post")}
       </h2>
-      <div className="callout">
+      {initialShare && (initialShare.text || initialShare.url || initialShare.title) && (
+        <div className="callout">
+          <strong>
+            {t(
+              "শেয়ার করা পোস্টটি স্বয়ংক্রিয়ভাবে পূরণ হয়েছে — যাচাই করে সংরক্ষণ করুন।",
+              "Shared post pre-filled — review and capture.",
+            )}
+          </strong>
+        </div>
+      )}
+      <div className="callout neutral">
         {t(
           "প্রাইভেট ফেসবুক গ্রুপের পোস্টের জন্য স্ক্রিনশট আপলোড করুন বা পোস্টের লেখা কপি করে পেস্ট করুন। লিংক করা থাকলে সরাসরি টেলিগ্রাম বটেও ছবি বা পোস্ট ফরোয়ার্ড করতে পারবেন।",
           "Private Facebook group posts work best via a screenshot or copied post text. You can also forward a photo or post directly to the connected Telegram bot.",
@@ -970,7 +993,7 @@ export function CaptureForm({
           placeholder="https://…"
         />
       </label>
-      <details className="disclosure">
+      <details className="disclosure" open={Boolean(initialShare?.title)}>
         <summary>
           <span>
             {t(
@@ -1411,6 +1434,321 @@ export function ScoutPanel({ s, t, reload }: Props) {
       )}
       {notice && <small className="green">{notice}</small>}
       {feedback}
+    </div>
+  );
+}
+
+export function EmployerPostForm({
+  t,
+  done,
+}: {
+  t: Translate;
+  done: () => void;
+}) {
+  const [title, setTitle] = useState("");
+  const [org, setOrg] = useState("");
+  const [sector, setSector] = useState<"private" | "govt">("private");
+  const [deadline, setDeadline] = useState("");
+  const [url, setUrl] = useState("");
+  const [locationVal, setLocationVal] = useState("");
+  const [details, setDetails] = useState("");
+  const [contactEmail, setContactEmail] = useState("");
+  const [submitted, setSubmitted] = useState(false);
+  const { busy, run, feedback } = useAction();
+
+  const minDate = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Dhaka",
+  }).format(new Date());
+
+  function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    void run(async () => {
+      await api("employer/post", "POST", {
+        title: title.trim(),
+        org: org.trim(),
+        sector,
+        deadline,
+        url: url.trim(),
+        location: locationVal.trim(),
+        info: details.trim(),
+        contact_email: contactEmail.trim(),
+      });
+      setSubmitted(true);
+    });
+  }
+
+  if (submitted) {
+    return (
+      <div className="form">
+        <div className="heading">
+          <div className="stamp">
+            <Check />
+          </div>
+          <h2 id="modal-heading">
+            {t("বিজ্ঞপ্তি যাচাইয়ের জন্য জমা হয়েছে", "Job submitted for review")}
+          </h2>
+        </div>
+        <div className="callout">
+          <strong>{title}</strong>
+          <span>{org}</span>
+          <small>
+            {t(
+              "আপনার বিজ্ঞপ্তিটি অ্যাডমিন যাচাইয়ের জন্য কিউতে যুক্ত হয়েছে। অনুমোদনের পরপরই এটি JobWatch BD-এর তালিকায় প্রকাশিত হবে এবং যোগ্য প্রার্থীদের কাছে পৌঁছে যাবে।",
+              "Your job posting has been queued for Admin verification. Once approved, it will go live on JobWatch BD and alert matched candidates.",
+            )}
+          </small>
+        </div>
+        <button type="button" className="primary" onClick={done}>
+          {t("বন্ধ করুন", "Done")}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <form className="form" onSubmit={submit}>
+      <div className="heading">
+        <div className="stamp">
+          <BriefcaseBusiness />
+        </div>
+        <h2 id="modal-heading">
+          {t("বিনামূল্যে চাকরি পোস্ট করুন", "Post a job free")}
+        </h2>
+      </div>
+      <p>
+        {t(
+          "নিয়োগদাতা, এইচআর বা স্টার্টআপের জন্য বিনামূল্যে বিজ্ঞপ্তি জমা দিন। অ্যাডমিন যাচাইয়ের পর এটি প্রকাশিত হবে।",
+          "Free direct posting for employers, HR teams, and startups. Submissions are verified by an administrator before going live.",
+        )}
+      </p>
+      <label>
+        {t("পদের নাম", "Role title")}
+        <input
+          required
+          name="title"
+          maxLength={200}
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder={t(
+            "যেমন: সিনিয়র সফটওয়্যার ইঞ্জিনিয়ার",
+            "e.g. Senior Software Engineer",
+          )}
+        />
+      </label>
+      <label>
+        {t("প্রতিষ্ঠান বা কোম্পানি", "Organization / Company")}
+        <input
+          required
+          name="org"
+          maxLength={200}
+          value={org}
+          onChange={(e) => setOrg(e.target.value)}
+          placeholder={t("প্রতিষ্ঠানের নাম", "Company or organization name")}
+        />
+      </label>
+      <div className="cols">
+        <label>
+          {t("চাকরির ধরন", "Sector")}
+          <select
+            name="sector"
+            value={sector}
+            onChange={(e) => setSector(e.target.value as "private" | "govt")}
+          >
+            <option value="private">{t("বেসরকারি", "Non-government")}</option>
+            <option value="govt">{t("সরকারি", "Government")}</option>
+          </select>
+        </label>
+        <label>
+          {t("আবেদনের শেষ তারিখ", "Deadline")}
+          <input
+            required
+            type="date"
+            name="deadline"
+            min={minDate}
+            value={deadline}
+            onChange={(e) => setDeadline(e.target.value)}
+          />
+        </label>
+      </div>
+      <div className="cols">
+        <label>
+          {t("আবেদনের লিংক (ঐচ্ছিক, HTTPS)", "Application URL (optional HTTPS)")}
+          <input
+            type="url"
+            name="url"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://…"
+          />
+        </label>
+        <label>
+          {t("কর্মস্থল (ঐচ্ছিক)", "Location (optional)")}
+          <input
+            name="location"
+            maxLength={120}
+            value={locationVal}
+            onChange={(e) => setLocationVal(e.target.value)}
+            placeholder={t("ঢাকা / রিমোট", "Dhaka / Remote")}
+          />
+        </label>
+      </div>
+      <label>
+        {t(
+          "চাকরির বিবরণ বা ফেসবুক পোস্টের লেখা",
+          "Job details or pasted Facebook post text",
+        )}
+        <textarea
+          required
+          name="info"
+          rows={4}
+          maxLength={4000}
+          value={details}
+          onChange={(e) => setDetails(e.target.value)}
+          placeholder={t(
+            "যোগ্যতা, অভিজ্ঞতা, বেতন ও আবেদনের নিয়ম লিখুন বা ফেসবুক পোস্টের লেখা পেস্ট করুন…",
+            "Include qualifications, experience, salary range, and how to apply — or paste your Facebook hiring post…",
+          )}
+        />
+      </label>
+      <label>
+        {t("নিয়োগদাতার যোগাযোগ ইমেইল", "Recruiter contact email")}
+        <input
+          required
+          type="email"
+          name="contact_email"
+          maxLength={160}
+          value={contactEmail}
+          onChange={(e) => setContactEmail(e.target.value)}
+          placeholder="hr@company.com"
+        />
+      </label>
+      {feedback}
+      <button className="primary" type="submit" disabled={busy}>
+        <Send />
+        {busy
+          ? t("জমা দেওয়া হচ্ছে…", "Submitting…")
+          : t("যাচাইয়ের জন্য জমা দিন", "Submit for verification")}
+      </button>
+    </form>
+  );
+}
+
+export function ClipperSection({
+  s,
+  t,
+  reload,
+}: {
+  s: State;
+  t: Translate;
+  reload: () => Promise<void>;
+}) {
+  const [token, setToken] = useState("");
+  const [copied, setCopied] = useState(false);
+  const { busy, run, feedback } = useAction();
+  const active = Boolean(s.clipper_configured || token);
+
+  function generate() {
+    setCopied(false);
+    void run(async () => {
+      const res = await api<{ ok?: boolean; token: string }>(
+        "clipper/token",
+        "POST",
+      );
+      setToken(res.token || "");
+      await reload();
+    });
+  }
+
+  function revoke() {
+    if (
+      !confirm(
+        t(
+          "ব্রাউজার ক্লিপার টোকেনটি বাতিল করবেন? এক্সটেনশন আর কাজ করবে না।",
+          "Revoke your browser clipper token? Connected extensions will stop working.",
+        ),
+      )
+    )
+      return;
+    setCopied(false);
+    void run(async () => {
+      await api("clipper/token", "DELETE");
+      setToken("");
+      await reload();
+    });
+  }
+
+  async function copyToken() {
+    if (!token) return;
+    try {
+      await navigator.clipboard.writeText(token);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2600);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  return (
+    <div className="subsection">
+      <div className="line flush">
+        <span className="heading">
+          <KeyRound className="green" />
+          <strong>
+            {t("ব্রাউজার ক্লিপার (Chrome / Edge)", "Browser Clipper (Chrome / Edge)")}
+          </strong>
+        </span>
+        <span className={"tag " + (active ? "scout" : "personal")}>
+          {active ? t("সক্রিয়", "Active") : t("বন্ধ", "Not set")}
+        </span>
+      </div>
+      <small>
+        {t(
+          "ফেসবুক গ্রুপ বা লিংকডইন থেকে ১ ক্লিকে চাকরি সেভ করতে ক্রোম/এজ এক্সটেনশনে এই ব্যক্তিগত টোকেন ব্যবহার করুন।",
+          "Paste this personal token into the JobWatch BD Chrome/Edge extension to clip posts from Facebook groups or LinkedIn in 1 click.",
+        )}
+      </small>
+      {token && (
+        <div className="callout">
+          <small>
+            {t(
+              "টোকেনটি শুধু একবার দেখানো হচ্ছে — এখনই কপি করে এক্সটেনশনের সেটিংসে পেস্ট করুন।",
+              "Shown once only — copy now and paste into the JobWatch BD Chrome extension popup.",
+            )}
+          </small>
+          <div className="tokenrow">
+            <code className="tokenbox">{token}</code>
+            <button type="button" className="compact" onClick={() => void copyToken()}>
+              {copied ? <Check /> : <Copy />}
+              {copied ? t("কপি হয়েছে", "Copied") : t("কপি", "Copy")}
+            </button>
+          </div>
+        </div>
+      )}
+      {feedback}
+      <div className="watchactions">
+        <button
+          type="button"
+          className="soft"
+          disabled={busy}
+          onClick={generate}
+        >
+          <KeyRound />
+          {active
+            ? t("নতুন টোকেন তৈরি করুন", "Rotate token")
+            : t("ক্লিপার টোকেন তৈরি করুন", "Generate token")}
+        </button>
+        {active && (
+          <button
+            type="button"
+            className="danger"
+            disabled={busy}
+            onClick={revoke}
+          >
+            <Trash2 />
+            {t("টোকেন বাতিল করুন", "Revoke")}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

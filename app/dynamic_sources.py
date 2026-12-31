@@ -3,15 +3,82 @@
 import re
 import xml.etree.ElementTree as ET
 from datetime import date
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 from xml.parsers import expat
 
 from bs4 import BeautifulSoup
 from pydantic import BaseModel, Field
 
-from . import circular, gateway, net_guard, search_providers
+from . import (
+    circular,
+    gateway,
+    net_guard,
+    scam_guard,
+    search_providers,
+    structured_jobs,
+)
 from .db import Session
 from .sources import date_from_bn, normalize, record, today
+
+RECOMMENDED_PRESETS = [
+    {
+        "id": "reliefweb-bd",
+        "name": "ReliefWeb Bangladesh (UN & INGO)",
+        "kind": "rss",
+        "url": "https://reliefweb.int/jobs/rss.xml?search=country.iso3%3ABGD",
+        "sector": "private",
+        "interval_min": 60,
+        "config": {"org": "ReliefWeb"},
+        "description": "Hundreds of official UN, INGO, and humanitarian openings in Bangladesh via open RSS.",
+    },
+    {
+        "id": "google-alerts-template",
+        "name": "Google Alerts · BD Facebook & Govt",
+        "kind": "rss",
+        "url": "",
+        "sector": "private",
+        "interval_min": 30,
+        "config": {
+            "instructions": (
+                'Create a free Google Alert (google.com/alerts) with Deliver to: RSS feed, e.g. '
+                'site:facebook.com ("we are hiring" OR "নিয়োগ বিজ্ঞপ্তি") Dhaka, then paste the Atom feed URL here.'
+            )
+        },
+        "description": "Unlimited $0 real-time Atom/RSS monitoring for public Facebook, LinkedIn, and .gov.bd alerts.",
+    },
+    {
+        "id": "ats-greenhouse-sample",
+        "name": "Greenhouse ATS (Remote / BD)",
+        "kind": "ats",
+        "url": "",
+        "sector": "private",
+        "interval_min": 120,
+        "config": {
+            "provider": "greenhouse",
+            "board_token": "gitlab",
+            "location_filter": "bangladesh,dhaka,remote,anywhere",
+        },
+        "description": "Official zero-LLM JSON connector for Greenhouse, Lever, Ashby, or Workable boards.",
+    },
+    {
+        "id": "telegram-channel-sample",
+        "name": "Public Telegram Job Channel",
+        "kind": "telegram_channel",
+        "url": "",
+        "sector": "govt",
+        "interval_min": 30,
+        "config": {"channel": "bdgovtjobcircular"},
+        "description": "Reads public t.me/s/<channel> Bangladesh job mirrors (5–15 min latency) with Bangla OCR.",
+    },
+]
+
+_TG_CHANNEL_RE = re.compile(r"[A-Za-z0-9_]{4,64}")
+_TG_JOB_SIGNAL_RE = re.compile(
+    r"(?:hiring|job|vacanc|circular|apply|recruit|position|deadline|career|opening|salary|cv|"
+    r"নিয়োগ|নিয়োগ|বিজ্ঞপ্তি|চাকরি|পদের|আবেদন|বেতন|গ্রেড|যোগ্যতা)",
+    re.IGNORECASE,
+)
+_BG_URL_RE = re.compile(r"background-image\s*:\s*url\(\s*['\"]?([^'\")]+)['\"]?\s*\)", re.I)
 
 _EN_MONTHS = {
     "jan": 1,
@@ -291,6 +358,9 @@ def _make_row(
     row["owner_id"] = None
     row["origin_kind"] = origin_kind
     row["trust"] = trust
+    row["trust_tier"] = scam_guard.trust_tier_for(
+        url, source=source_name, origin_kind=origin_kind
+    )
     if raw_excerpt:
         row["raw_excerpt"] = raw_excerpt[:1000]
     return row
@@ -306,7 +376,18 @@ def extract_from_html_page(
     multi: bool = True,
     origin_kind: str = "admin_source",
 ) -> tuple[list[dict], list[str]]:
-    """Extract grounded vacancies from HTML via hosted AI (if configured) or deterministic fallback."""
+    """Extract grounded vacancies from HTML: JSON-LD JobPosting first, then hosted AI, then heuristics."""
+    # 0. Tier A: Zero-LLM schema.org/JobPosting JSON-LD extraction first
+    jsonld_rows = structured_jobs.extract_jsonld_jobs(
+        body,
+        final_url,
+        source_name,
+        default_sector=sector,
+        origin_kind=origin_kind,
+    )
+    if jsonld_rows:
+        return jsonld_rows, []
+
     soup, clean_text, anchors = _clean_html_and_links(body, final_url)
     norm_page = normalize(clean_text)
     warnings: list[str] = []
@@ -488,6 +569,19 @@ def _field(obj, key, default=None):
     return getattr(obj, key, default)
 
 
+def _unwrap_google_alert_url(url: str) -> str:
+    """Safely unwrap Google Alerts redirect links (/url?url=... or /url?q=...) and validate via net_guard."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if host in ("www.google.com", "google.com") and parts.path == "/url":
+        qs = parse_qs(parts.query)
+        target = (qs.get("url") or qs.get("q") or [""])[0].strip()
+        if not target:
+            raise net_guard.UnsafeURL("Google Alert redirect missing destination URL.")
+        return net_guard.validate_public_url(target)
+    return url
+
+
 def _fetch_rss(client, name: str, url: str, sector: str, config: dict):
     final_url, body, _ = net_guard.safe_fetch(client, url)
     root = _safe_xml_root(body)
@@ -510,6 +604,11 @@ def _fetch_rss(client, name: str, url: str, sector: str, config: dict):
             continue
         raw_link = _child_text(entry, "link") or _atom_link(entry)
         item_url = urljoin(final_url, raw_link) if raw_link else final_url
+        try:
+            item_url = _unwrap_google_alert_url(item_url)
+        except net_guard.UnsafeURL as exc:
+            warnings.append(f"Blocked unsafe unwrapped redirect for {title[:50]}: {exc}")
+            continue
         if not item_url.startswith("https://"):
             warnings.append(f"Skipped non-HTTPS item link for {title[:50]}")
             continue
@@ -695,15 +794,155 @@ def _fetch_search_query(client, name: str, sector: str, config: dict, db=None):
     return rows, warnings
 
 
+def _fetch_telegram_channel(client, name: str, sector: str, config: dict):
+    """Read public https://t.me/s/<channel> preview cards with cursor tracking and OCR fallback."""
+    from . import social_capture
+
+    raw_ch = str(config.get("channel") or "").strip().lstrip("@")
+    if not _TG_CHANNEL_RE.fullmatch(raw_ch):
+        raise ValueError(
+            "Invalid Telegram channel username (use 4-64 letters, digits, or underscores)."
+        )
+    preview_url = f"https://t.me/s/{raw_ch}"
+    _, body, _ = net_guard.safe_fetch(client, preview_url)
+    soup = BeautifulSoup(body.decode("utf-8", errors="replace"), "html.parser")
+
+    try:
+        last_seen_id = int(config.get("last_message_id") or 0)
+    except (TypeError, ValueError):
+        last_seen_id = 0
+    max_msg_id = last_seen_id
+    ocr_used = 0
+    rows: list[dict] = []
+    warnings: list[str] = []
+    cur_today = today()
+
+    for wrap in soup.select(".tgme_widget_message_wrap"):
+        msg_node = wrap.select_one("[data-post]")
+        if not msg_node:
+            continue
+        data_post = str(msg_node.get("data-post") or "")
+        _, _, raw_id = data_post.rpartition("/")
+        if not raw_id.isdigit():
+            continue
+        msg_id = int(raw_id)
+        if msg_id <= last_seen_id:
+            continue
+        if msg_id > max_msg_id:
+            max_msg_id = msg_id
+
+        text_node = wrap.select_one(".tgme_widget_message_text")
+        msg_text = (
+            text_node.get_text("\n", strip=True) if text_node else ""
+        ).strip()
+
+        # Find outbound apply links (prefer non-t.me links)
+        apply_link = ""
+        if text_node:
+            for a in text_node.select("a[href]"):
+                href = (a.get("href") or "").strip()
+                if not href.startswith("https://"):
+                    continue
+                host = (urlsplit(href).hostname or "").lower()
+                if host not in ("t.me", "telegram.me"):
+                    apply_link = href
+                    break
+
+        # Check attached circular photo if text lacks title or deadline (capped at 4 OCR calls/scan)
+        day_check, _ = find_deadline_in_text(msg_text)
+        needs_ocr = (not msg_text or len(msg_text) < 40 or not day_check)
+        if needs_ocr and ocr_used < 4:
+            photo_node = wrap.select_one(".tgme_widget_message_photo_wrap")
+            if photo_node and photo_node.get("style"):
+                m_bg = _BG_URL_RE.search(photo_node["style"])
+                if m_bg:
+                    photo_url = m_bg.group(1).strip()
+                    try:
+                        _, img_bytes, _ = net_guard.safe_fetch(
+                            client,
+                            photo_url,
+                            max_bytes=social_capture.MAX_IMAGE_BYTES,
+                            allowed_types=("image/",),
+                        )
+                        social_capture.validate_image_bytes(img_bytes)
+                        doc = social_capture._safe_read_pdf(img_bytes)
+                        ocr_used += 1
+                        ocr_text = "\n".join(
+                            p.get("text", "") for p in (doc.get("pages") or []) if p.get("text")
+                        ).strip()
+                        if ocr_text:
+                            msg_text = f"{msg_text}\n{ocr_text}".strip()
+                    except Exception as exc:  # noqa: BLE001
+                        warnings.append(
+                            f"Skipped Telegram photo OCR on #{msg_id}: {type(exc).__name__}"
+                        )
+
+        if not msg_text or not _TG_JOB_SIGNAL_RE.search(msg_text):
+            continue
+
+        extracted, _ = social_capture.extract_post_fields(
+            msg_text, source_url=apply_link or f"https://t.me/{raw_ch}/{msg_id}"
+        )
+        day = extracted.get("deadline")
+        if not day or day < cur_today:
+            continue
+
+        title = extracted.get("title") or ""
+        if len(title.strip()) < 3:
+            continue
+        org = extracted.get("org") or name
+        job_url = apply_link or extracted.get("apply_url") or f"https://t.me/{raw_ch}/{msg_id}"
+        if not job_url.startswith("https://"):
+            job_url = f"https://t.me/{raw_ch}/{msg_id}"
+
+        verdict = scam_guard.evaluate(
+            title,
+            org,
+            info=extracted.get("info", ""),
+            text=msg_text,
+            url=job_url,
+            source="Telegram Channel",
+            origin_kind="admin_source",
+        )
+        if verdict["blocked"]:
+            warnings.append(f"Blocked suspected scam message #{msg_id} ({', '.join(verdict['flags'])})")
+            continue
+
+        row = _make_row(
+            name,
+            extracted.get("sector") or sector,
+            job_url,
+            title,
+            org,
+            day,
+            location=extracted.get("location", ""),
+            info=extracted.get("info", ""),
+            grade=extracted.get("grade"),
+            closes=extracted.get("closes"),
+            origin_kind="admin_source",
+            trust="verified",
+            raw_excerpt=msg_text[:900],
+        )
+        row["trust_tier"] = "social"
+        row["scam_flags"] = verdict["flags"]
+        rows.append(row)
+
+    if max_msg_id > last_seen_id:
+        config["last_message_id"] = max_msg_id
+    return rows, warnings
+
+
 def fetch_custom_source(
     client, source_obj, db=None
 ) -> tuple[list[dict], list[str]]:
-    """Fetch and parse a dynamic source (rss | sitemap | ai_page | search_query)."""
+    """Fetch and parse a dynamic source (rss | sitemap | ai_page | search_query | ats | telegram_channel)."""
     name = str(_field(source_obj, "name", "Custom Source") or "Custom Source").strip()
     kind = str(_field(source_obj, "kind", "ai_page") or "ai_page").strip().lower()
     url = str(_field(source_obj, "url", "") or "").strip()
     sector = str(_field(source_obj, "sector", "private") or "private").strip().lower()
-    config = _field(source_obj, "config", None) or {}
+    config = _field(source_obj, "config", None)
+    if config is None:
+        config = {}
 
     if kind == "rss":
         return _fetch_rss(client, name, url, sector, config)
@@ -722,4 +961,17 @@ def fetch_custom_source(
         )
     if kind == "search_query":
         return _fetch_search_query(client, name, sector, config, db=db)
+    if kind == "ats":
+        return structured_jobs.fetch_ats_jobs(
+            client,
+            str(config.get("provider") or ""),
+            str(config.get("board_token") or ""),
+            source_name=name,
+            sector=sector,
+            location_filter=str(
+                config.get("location_filter") or "bangladesh,dhaka,remote,anywhere"
+            ),
+        )
+    if kind == "telegram_channel":
+        return _fetch_telegram_channel(client, name, sector, config)
     raise ValueError(f"Unsupported dynamic source kind: {kind}")

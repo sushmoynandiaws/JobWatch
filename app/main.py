@@ -1,11 +1,14 @@
 import base64
 import binascii
+import hashlib
+import hmac
+import json
 import os
 import secrets
 import threading
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -22,13 +25,17 @@ from sqlalchemy.exc import IntegrityError
 from . import (
     agent_scout,
     companion,
+    dedup,
     dynamic_sources,
     enrichment,
     gateway,
     messaging,
     net_guard,
+    radar,
+    scam_guard,
     search_providers,
     social_capture,
+    structured_jobs,
     worker,
 )
 from .db import (
@@ -37,9 +44,11 @@ from .db import (
     AgentWatch,
     Audit,
     Delivery,
+    EmployerSubmission,
     Job,
     Notice,
     Plan,
+    RadarTopic,
     Reminder,
     Saved,
     Session,
@@ -53,7 +62,7 @@ from .db import (
     now,
 )
 from .matching import GROUPS, assess
-from .sources import DH, FEEDS, today
+from .sources import DH, FEEDS, record, today
 
 PUBLIC = (
     os.getenv("PUBLIC_URL")
@@ -95,6 +104,7 @@ async def lifespan(app):
             "notifications",
             "reminders",
             "scout",
+            "radar",
             "briefings",
         ):
             threading.Thread(target=worker.loop, args=(stop, name), daemon=True).start()
@@ -136,11 +146,41 @@ async def protect(req: Request, call_next):
         )
     if req.headers.get("host") not in {urlsplit(x).netloc for x in allowed}:
         return JSONResponse({"detail": "Unexpected host"}, status_code=400)
-    if req.method not in ("HEAD", "GET", "OPTIONS") and (
-        (origin and origin not in allowed) or req.headers.get("x-jobwatch") != "1"
-    ):
-        return JSONResponse({"detail": "Invalid request origin"}, status_code=403)
+
+    is_ext_capture = bool(
+        req.url.path == "/api/capture"
+        and origin
+        and origin.startswith(("chrome-extension://", "moz-extension://"))
+    )
+    if is_ext_capture and req.method == "OPTIONS":
+        return Response(
+            status_code=204,
+            headers={
+                "Access-Control-Allow-Origin": origin,
+                "Access-Control-Allow-Headers": "Content-Type, Authorization, X-JobWatch",
+                "Access-Control-Allow-Methods": "POST, OPTIONS",
+                "Vary": "Origin",
+            },
+        )
+
+    is_hmac_webhook = bool(
+        req.url.path == "/api/webhooks/ingest"
+        and req.method == "POST"
+        and not origin
+        and bool(req.headers.get("x-jobwatch-signature"))
+    )
+    if req.method not in ("HEAD", "GET", "OPTIONS") and not is_hmac_webhook:
+        if is_ext_capture:
+            auth_hdr = (req.headers.get("authorization") or "").strip()
+            if req.headers.get("x-jobwatch") != "1" or not auth_hdr.startswith("Bearer "):
+                return JSONResponse({"detail": "Invalid extension request"}, status_code=403)
+        elif (origin and origin not in allowed) or req.headers.get("x-jobwatch") != "1":
+            return JSONResponse({"detail": "Invalid request origin"}, status_code=403)
+
     res = await call_next(req)
+    if is_ext_capture:
+        res.headers["Access-Control-Allow-Origin"] = origin
+        res.headers["Vary"] = "Origin"
     if req.url.path.startswith("/api"):
         res.headers["Cache-Control"] = "no-store"
     res.headers["Content-Security-Policy"] = (
@@ -515,13 +555,23 @@ def run_dict(r):
 
 
 def serialize_job(j, u=None):
-    return dict(
+    out = dict(
         **fields(
             j,
-            "id title org sector grade info location source deadline closes url first_seen scope origin_kind trust raw_excerpt",
+            "id title org sector grade info location source deadline closes url first_seen scope origin_kind trust trust_tier raw_excerpt",
         ),
+        also_seen_on=list(j.also_seen_on or []),
+        scam_flags=list(j.scam_flags or []),
         pdf=(j.analysis.pdf if j.analysis else {}) or {},
         **assess(j, u.profile if u else {}),
+    )
+    return out
+
+
+def radar_topic_dict(t):
+    return fields(
+        t,
+        "id name query sector include_social cadence_hours enabled last_run next_run last_status last_found total_found created",
     )
 
 
@@ -584,6 +634,15 @@ def state(u=OPTIONAL, db=DB):
                 .order_by(AgentWatch.id.desc())
             )
         )
+        has_clipper = bool(
+            db.scalar(
+                select(Token.digest).where(
+                    Token.user_id == u.id,
+                    Token.kind == "clipper",
+                    Token.expires > now(),
+                )
+            )
+        )
         personal = {
             "user": {
                 **fields(
@@ -614,6 +673,7 @@ def state(u=OPTIONAL, db=DB):
             "notices": inbox(db, u),
             "watches": [watch_dict(w) for w in watches],
             "quotas": user_quotas(db, u, len(watches)),
+            "clipper_configured": has_clipper,
         }
     return dict(
         **personal,
@@ -621,6 +681,8 @@ def state(u=OPTIONAL, db=DB):
             **messaging.configured(),
             "search": search_ok,
             "search_provider": search_prov,
+            "search_providers": search_providers.active_providers(),
+            "radar_enabled": search_ok,
         },
         subjects=list(GROUPS),
         plans=plan_info(db),
@@ -786,8 +848,230 @@ class CaptureInput(BaseModel):
     submit_public: bool = False
 
 
+def capture_member(req: Request, u=OPTIONAL, db=DB):
+    origin = (req.headers.get("origin") or "").strip()
+    auth_hdr = (req.headers.get("authorization") or "").strip()
+    is_ext = origin.startswith(("chrome-extension://", "moz-extension://"))
+    if is_ext or auth_hdr:
+        if auth_hdr.startswith("Bearer "):
+            raw_tok = auth_hdr[7:].strip()
+            if raw_tok:
+                tok = db.get(Token, messaging.digest(raw_tok))
+                if tok and tok.kind == "clipper" and tok.expires > now():
+                    usr = db.get(User, tok.user_id)
+                    if usr and usr.active:
+                        return usr
+        raise HTTPException(401, "Valid Clipper Bearer token required.")
+    if u:
+        return u
+    raise HTTPException(401, "Please sign in or supply a valid Clipper token.")
+
+
+CAPTURE_AUTH = Depends(capture_member)
+
+
+@app.post("/api/clipper/token")
+def create_clipper_token(u=AUTH, db=DB):
+    lifetime = 180 * 86400
+    raw = messaging.secret(db, u, "clipper", lifetime=lifetime)
+    exp = now() + lifetime
+    db.commit()
+    return {"ok": True, "token": raw, "expires": exp}
+
+
+@app.delete("/api/clipper/token")
+def revoke_clipper_token(u=AUTH, db=DB):
+    db.execute(
+        delete(Token).where(Token.user_id == u.id, Token.kind == "clipper")
+    )
+    db.commit()
+    return {"ok": True}
+
+
+class LiveSearchInput(BaseModel):
+    query: str = Field(min_length=2, max_length=200)
+    include_social: bool = True
+
+
+@app.post("/api/search/live")
+def live_web_search(data: LiveSearchInput, u=AUTH):
+    limit(("live-search", u.id), 6, 3600)
+    clean_q = data.query.strip()
+    if len(clean_q) < 2:
+        raise HTTPException(400, "Enter at least 2 characters to search.")
+    try:
+        result = radar.live_search(u.id, clean_q, include_social=data.include_social)
+    except agent_scout.QuotaExceeded as exc:
+        raise HTTPException(403, str(exc))
+    except search_providers.SearchNotConfigured as exc:
+        raise HTTPException(503, str(exc))
+    except search_providers.BudgetExceeded as exc:
+        raise HTTPException(429, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    jobs_out = []
+    if result["job_ids"]:
+        with Session() as rdb:
+            usr = rdb.get(User, u.id)
+            found_jobs = list(
+                rdb.scalars(select(Job).where(Job.id.in_(result["job_ids"])))
+            )
+            jobs_out = [serialize_job(j, usr) for j in found_jobs]
+    return {
+        "ok": True,
+        "found": result["found"],
+        "jobs": jobs_out,
+        "providers_used": result["providers_used"],
+        "warnings": result["warnings"],
+    }
+
+
+class EmployerPostInput(BaseModel):
+    contact_email: EmailStr
+    title: str = Field(min_length=3, max_length=240)
+    org: str = Field(min_length=2, max_length=240)
+    sector: Literal["govt", "private"] = "private"
+    deadline: str = Field(min_length=10, max_length=20)
+    url: str = Field(default="", max_length=2000)
+    location: str = Field(default="", max_length=140)
+    info: str = Field(default="", max_length=4000)
+
+
+@app.post("/api/employer/post")
+def employer_post_job(data: EmployerPostInput, req: Request, u=OPTIONAL, db=DB):
+    limit(("employer-post", req.client.host), 5, 3600)
+    clean_title = data.title.strip()
+    clean_org = data.org.strip()
+    if len(clean_title) < 3 or len(clean_org) < 2:
+        raise HTTPException(400, "Job title and organization name are required.")
+    try:
+        parsed_day = date.fromisoformat(data.deadline.strip()).isoformat()
+    except ValueError:
+        raise HTTPException(400, "Deadline must be YYYY-MM-DD.")
+    if parsed_day < today():
+        raise HTTPException(400, "Deadline must be today or in the future.")
+
+    clean_url = data.url.strip()
+    if clean_url:
+        try:
+            clean_url = net_guard.validate_public_url(clean_url)
+        except net_guard.UnsafeURL as exc:
+            raise HTTPException(400, str(exc))
+
+    verdict = scam_guard.evaluate(
+        clean_title,
+        clean_org,
+        info=data.info.strip(),
+        url=clean_url,
+        source="Employer Verified",
+        origin_kind="employer_post",
+    )
+    if verdict["blocked"]:
+        raise HTTPException(
+            400,
+            "Submission blocked by JobWatch BD anti-scam guard. Remove any payment fee or spam claims.",
+        )
+
+    sub = EmployerSubmission(
+        user_id=u.id if u else None,
+        contact_email=str(data.contact_email).lower(),
+        title=clean_title,
+        org=clean_org,
+        sector=data.sector,
+        deadline=parsed_day,
+        url=clean_url,
+        location=data.location.strip(),
+        info=data.info.strip()[:4000],
+        scam_flags=verdict["flags"],
+        status="pending",
+    )
+    db.add(sub)
+    db.commit()
+    return {
+        "ok": True,
+        "submission_id": sub.id,
+        "message": "Submitted for admin verification before publishing.",
+        "warnings": verdict["flags"],
+    }
+
+
+@app.post("/api/webhooks/ingest")
+async def webhook_ingest(req: Request, db=DB):
+    limit(("webhook", req.client.host), 60, 60)
+    secret_key = (os.getenv("INGEST_WEBHOOK_SECRET") or "").strip()
+    if not secret_key:
+        raise HTTPException(503, "Webhook ingest is not configured on this server.")
+    raw_body = await req.body()
+    if len(raw_body) > 128 * 1024:
+        raise HTTPException(413, "Webhook payload too large.")
+    sig_hdr = (req.headers.get("x-jobwatch-signature") or "").strip()
+    expected = (
+        "sha256="
+        + hmac.new(secret_key.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    )
+    if not sig_hdr or not hmac.compare_digest(sig_hdr, expected):
+        raise HTTPException(401, "Invalid webhook signature.")
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(400, "Invalid JSON payload.")
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Expected JSON object payload.")
+
+    title = str(payload.get("title") or "").strip()
+    org = str(payload.get("org") or "").strip()
+    deadline_raw = str(payload.get("deadline") or "").strip()
+    sector = "govt" if str(payload.get("sector") or "").lower() == "govt" else "private"
+    source_name = str(payload.get("source") or "Webhook Ingest").strip()[:80]
+    url = str(payload.get("url") or "").strip()
+    location = str(payload.get("location") or "").strip()[:140]
+    info = str(payload.get("info") or "").strip()[:350]
+
+    if len(title) < 3 or len(org) < 2:
+        raise HTTPException(400, "Payload requires valid title and org.")
+    try:
+        deadline = date.fromisoformat(deadline_raw).isoformat()
+    except ValueError:
+        raise HTTPException(400, "Payload deadline must be YYYY-MM-DD.")
+    if deadline < today():
+        raise HTTPException(400, "Payload deadline is in the past.")
+    if url:
+        try:
+            url = net_guard.validate_public_url(url)
+        except net_guard.UnsafeURL as exc:
+            raise HTTPException(400, str(exc))
+
+    verdict = scam_guard.evaluate(
+        title, org, info=info, url=url, source=source_name, origin_kind="webhook"
+    )
+    if verdict["blocked"]:
+        raise HTTPException(400, "Webhook item rejected by anti-scam guard.")
+
+    row = record(
+        source_name,
+        sector,
+        url,
+        title,
+        org,
+        deadline,
+        location=location,
+        info=info,
+    )
+    row["scope"] = "public"
+    row["owner_id"] = None
+    row["origin_kind"] = "webhook"
+    row["trust"] = "verified"
+    row["trust_tier"] = verdict["trust_tier"]
+    row["scam_flags"] = verdict["flags"]
+
+    job, _is_new, was_merged = dedup.upsert_canonical_job(db, row)
+    db.commit()
+    return {"ok": True, "job_id": job.id, "merged": was_merged}
+
+
 @app.post("/api/capture")
-def capture_post(data: CaptureInput, u=AUTH, db=DB):
+def capture_post(data: CaptureInput, u=CAPTURE_AUTH, db=DB):
     limit(("capture", u.id), 10, 60)
     img_bytes = None
     if data.image_base64:
@@ -885,6 +1169,8 @@ def control(u=ADMIN, db=DB):
     submissions = [
         {
             **fields(sub, "id user_id job_id status reviewed_by reviewed_at created"),
+            "kind": "community",
+            "submitter": usr.email,
             "user_email": usr.email,
             "title": job.title,
             "org": job.org,
@@ -894,8 +1180,37 @@ def control(u=ADMIN, db=DB):
             "location": job.location,
             "info": job.info,
             "raw_excerpt": job.raw_excerpt,
+            "scam_flags": list(job.scam_flags or []),
         }
         for sub, job, usr in sub_rows
+    ]
+    emp_rows = list(
+        db.scalars(
+            select(EmployerSubmission)
+            .order_by(EmployerSubmission.id.desc())
+            .limit(50)
+        )
+    )
+    for emp in emp_rows:
+        submissions.append(
+            {
+                **fields(
+                    emp,
+                    "id user_id status reviewed_by reviewed_at created title org sector deadline url location info",
+                ),
+                "kind": "employer",
+                "job_id": None,
+                "submitter": emp.contact_email,
+                "user_email": emp.contact_email,
+                "raw_excerpt": emp.info,
+                "scam_flags": list(emp.scam_flags or []),
+            }
+        )
+    submissions.sort(key=lambda x: (x["status"] != "pending", -(x["created"] or 0)))
+
+    radar_topics = [
+        radar_topic_dict(t)
+        for t in db.scalars(select(RadarTopic).order_by(RadarTopic.id))
     ]
     search_ok, search_prov = search_providers.configured()
     active_watches = (
@@ -930,8 +1245,10 @@ def control(u=ADMIN, db=DB):
             )
         ],
         "submissions": submissions,
+        "radar_topics": radar_topics,
         "scout_stats": {
             "provider": search_prov,
+            "providers": search_providers.active_providers(),
             "configured": search_ok,
             "queries_today": search_providers.queries_today(db),
             "runs_today": int(runs_today_total),
@@ -942,9 +1259,196 @@ def control(u=ADMIN, db=DB):
     }
 
 
+@app.get("/api/admin/presets")
+def admin_source_presets(u=ADMIN):
+    return {"presets": dynamic_sources.RECOMMENDED_PRESETS}
+
+
+class RadarTopicCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    query: str = Field(min_length=4, max_length=350)
+    sector: Literal["all", "govt", "private"] = "all"
+    include_social: bool = True
+    cadence_hours: int = Field(default=6, ge=1, le=168)
+    enabled: bool = True
+
+
+class RadarTopicUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=100)
+    query: str | None = Field(default=None, min_length=4, max_length=350)
+    sector: Literal["all", "govt", "private"] | None = None
+    include_social: bool | None = None
+    cadence_hours: int | None = Field(default=None, ge=1, le=168)
+    enabled: bool | None = None
+
+
+@app.get("/api/admin/radar")
+def admin_list_radar(u=ADMIN, db=DB):
+    return {
+        "topics": [
+            radar_topic_dict(t)
+            for t in db.scalars(select(RadarTopic).order_by(RadarTopic.id))
+        ]
+    }
+
+
+@app.post("/api/admin/radar")
+def admin_create_radar(data: RadarTopicCreate, u=ADMIN, db=DB):
+    clean_name = data.name.strip()
+    clean_query = data.query.strip()
+    if len(clean_name) < 2 or len(clean_query) < 4:
+        raise HTTPException(400, "Radar topic name and query are required.")
+    if db.scalar(select(RadarTopic.id).where(RadarTopic.name == clean_name)):
+        raise HTTPException(409, "A radar topic with that name already exists.")
+    topic = RadarTopic(
+        name=clean_name,
+        query=clean_query,
+        sector=data.sector,
+        include_social=data.include_social,
+        cadence_hours=data.cadence_hours,
+        enabled=data.enabled,
+        next_run=now(),
+    )
+    db.add(topic)
+    db.add(Audit(actor=u.email, action=f"Created radar topic {clean_name}"))
+    db.commit()
+    return {"ok": True, "topic": radar_topic_dict(topic)}
+
+
+@app.put("/api/admin/radar/{tid}")
+def admin_update_radar(tid: int, data: RadarTopicUpdate, u=ADMIN, db=DB):
+    topic = db.get(RadarTopic, tid)
+    if not topic:
+        raise HTTPException(404, "Radar topic not found.")
+    if data.name is not None:
+        clean_name = data.name.strip()
+        if len(clean_name) < 2:
+            raise HTTPException(400, "Radar topic name must be at least 2 characters.")
+        clash = db.scalar(
+            select(RadarTopic.id).where(
+                RadarTopic.name == clean_name, RadarTopic.id != tid
+            )
+        )
+        if clash:
+            raise HTTPException(409, "A radar topic with that name already exists.")
+        topic.name = clean_name
+    if data.query is not None:
+        clean_query = data.query.strip()
+        if len(clean_query) < 4:
+            raise HTTPException(400, "Radar query must be at least 4 characters.")
+        topic.query = clean_query
+    if data.sector is not None:
+        topic.sector = data.sector
+    if data.include_social is not None:
+        topic.include_social = data.include_social
+    if data.cadence_hours is not None:
+        topic.cadence_hours = data.cadence_hours
+    if data.enabled is not None:
+        topic.enabled = data.enabled
+    db.add(Audit(actor=u.email, action=f"Updated radar topic #{tid} ({topic.name})"))
+    db.commit()
+    return {"ok": True, "topic": radar_topic_dict(topic)}
+
+
+@app.delete("/api/admin/radar/{tid}")
+def admin_delete_radar(tid: int, u=ADMIN, db=DB):
+    topic = db.get(RadarTopic, tid)
+    if not topic:
+        raise HTTPException(404, "Radar topic not found.")
+    name = topic.name
+    db.delete(topic)
+    db.add(Audit(actor=u.email, action=f"Deleted radar topic #{tid} ({name})"))
+    db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/admin/radar/{tid}/run")
+def admin_run_radar(tid: int, u=ADMIN):
+    limit(("radar-run", u.id), 10, 60)
+    try:
+        result = radar.run_topic(tid, trigger="manual")
+    except LookupError:
+        raise HTTPException(404, "Radar topic not found.")
+    except search_providers.SearchNotConfigured as exc:
+        raise HTTPException(400, str(exc))
+    except search_providers.BudgetExceeded as exc:
+        raise HTTPException(429, str(exc))
+    with Session.begin() as tx:
+        tx.add(
+            Audit(
+                actor=u.email,
+                action=f"Ran radar topic #{tid} ({result['name']}) · found={result['found']}",
+            )
+        )
+        topic = tx.get(RadarTopic, tid)
+        topic_out = radar_topic_dict(topic) if topic else None
+    return {"ok": True, "result": result, "topic": topic_out}
+
+
+@app.post("/api/admin/employer-submissions/{sid}/{decision}")
+def review_employer_submission(
+    sid: int, decision: Literal["approve", "reject"], u=ADMIN, db=DB
+):
+    sub = db.get(EmployerSubmission, sid)
+    if not sub:
+        raise HTTPException(404, "Employer submission not found.")
+    if sub.status != "pending":
+        raise HTTPException(409, "Submission has already been reviewed.")
+    if decision == "approve":
+        tier = scam_guard.trust_tier_for(
+            sub.url or "", source="Employer Verified", origin_kind="employer_post"
+        )
+        if tier != "official":
+            tier = "portal"
+        row = record(
+            "Employer Verified",
+            sub.sector,
+            sub.url or "",
+            sub.title,
+            sub.org,
+            sub.deadline,
+            location=sub.location or "",
+            info=sub.info or "",
+        )
+        row["scope"] = "public"
+        row["owner_id"] = None
+        row["origin_kind"] = "employer_post"
+        row["trust"] = "verified"
+        row["trust_tier"] = tier
+        row["scam_flags"] = list(sub.scam_flags or [])
+        row["raw_excerpt"] = (sub.info or "")[:900]
+        job, _is_new, _merged = dedup.upsert_canonical_job(db, row)
+        if not job:
+            raise HTTPException(400, "Submission deadline has already passed.")
+        sub.status = "approved"
+        sub.reviewed_by = u.email
+        sub.reviewed_at = now()
+        db.add(
+            Audit(
+                actor=u.email,
+                action=f"Approved employer submission #{sid} -> public job {job.id}",
+            )
+        )
+        db.commit()
+        worker.match_all()
+        return {"ok": True, "status": "approved", "public_job_id": job.id}
+
+    sub.status = "rejected"
+    sub.reviewed_by = u.email
+    sub.reviewed_at = now()
+    db.add(Audit(actor=u.email, action=f"Rejected employer submission #{sid}"))
+    db.commit()
+    return {"ok": True, "status": "rejected"}
+
+
+_CUSTOM_SOURCE_KINDS = Literal[
+    "rss", "sitemap", "ai_page", "search_query", "ats", "telegram_channel"
+]
+
+
 class SourceCreate(BaseModel):
     name: str = Field(min_length=2, max_length=100)
-    kind: Literal["rss", "sitemap", "ai_page", "search_query"]
+    kind: _CUSTOM_SOURCE_KINDS
     url: str = Field(default="", max_length=2000)
     sector: Literal["govt", "private"] = "private"
     interval_min: int = Field(default=60, ge=15, le=1440)
@@ -954,7 +1458,9 @@ class SourceCreate(BaseModel):
 
 class SourceUpdate(BaseModel):
     url: str | None = Field(default=None, max_length=2000)
-    kind: Literal["builtin", "rss", "sitemap", "ai_page", "search_query"] | None = None
+    kind: Literal[
+        "builtin", "rss", "sitemap", "ai_page", "search_query", "ats", "telegram_channel"
+    ] | None = None
     sector: Literal["govt", "private"] | None = None
     interval_min: int | None = Field(default=None, ge=15, le=1440)
     enabled: bool | None = None
@@ -963,7 +1469,7 @@ class SourceUpdate(BaseModel):
 
 class SourceTest(BaseModel):
     name: str = Field(default="Preview Source", max_length=100)
-    kind: Literal["rss", "sitemap", "ai_page", "search_query"]
+    kind: _CUSTOM_SOURCE_KINDS
     url: str = Field(default="", max_length=2000)
     sector: Literal["govt", "private"] = "private"
     config: dict = Field(default_factory=dict)
@@ -980,23 +1486,54 @@ def _validate_source_name(raw_name: str) -> str:
     return clean_name
 
 
-@app.post("/api/admin/sources/test")
-def test_admin_source(data: SourceTest, u=ADMIN, db=DB):
-    limit(("source-test", u.id), 10, 60)
-    clean_url = data.url.strip()
-    if data.kind != "search_query":
-        try:
-            net_guard.validate_public_url(clean_url)
-        except net_guard.UnsafeURL as exc:
-            raise HTTPException(400, str(exc))
-    else:
-        if not (data.config.get("query") or "").strip():
+def _validate_source_payload(kind: str, raw_url: str, config: dict) -> str:
+    clean_url = (raw_url or "").strip()
+    if kind == "search_query":
+        if not (config.get("query") or "").strip():
             raise HTTPException(400, "Search query source requires config.query.")
         if clean_url:
             try:
-                net_guard.validate_public_url(clean_url)
+                clean_url = net_guard.validate_public_url(clean_url)
             except net_guard.UnsafeURL as exc:
                 raise HTTPException(400, str(exc))
+        return clean_url
+    if kind == "ats":
+        prov = str(config.get("provider") or "").strip().lower()
+        tok = str(config.get("board_token") or "").strip()
+        if prov not in structured_jobs.ATS_PROVIDERS or not structured_jobs._TOKEN_RE.fullmatch(tok):
+            raise HTTPException(
+                400,
+                "ATS source requires valid config.provider (greenhouse/lever/ashby/workable) and config.board_token.",
+            )
+        if clean_url:
+            try:
+                clean_url = net_guard.validate_public_url(clean_url)
+            except net_guard.UnsafeURL as exc:
+                raise HTTPException(400, str(exc))
+        return clean_url
+    if kind == "telegram_channel":
+        ch = str(config.get("channel") or "").strip().lstrip("@")
+        if not dynamic_sources._TG_CHANNEL_RE.fullmatch(ch):
+            raise HTTPException(
+                400,
+                "Telegram channel source requires a valid config.channel username.",
+            )
+        if clean_url:
+            try:
+                clean_url = net_guard.validate_public_url(clean_url)
+            except net_guard.UnsafeURL as exc:
+                raise HTTPException(400, str(exc))
+        return clean_url or f"https://t.me/s/{ch}"
+    try:
+        return net_guard.validate_public_url(clean_url)
+    except net_guard.UnsafeURL as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/admin/sources/test")
+def test_admin_source(data: SourceTest, u=ADMIN, db=DB):
+    limit(("source-test", u.id), 10, 60)
+    _validate_source_payload(data.kind, data.url, data.config or {})
     try:
         with net_guard.new_safe_client(
             timeout=15.0,
@@ -1023,20 +1560,7 @@ def create_admin_source(data: SourceCreate, u=ADMIN, db=DB):
     clean_name = _validate_source_name(data.name)
     if clean_name in FEEDS or db.get(Source, clean_name):
         raise HTTPException(409, "A source with that name already exists.")
-    clean_url = data.url.strip()
-    if data.kind == "search_query":
-        if not (data.config.get("query") or "").strip():
-            raise HTTPException(400, "Search query source requires config.query.")
-        if clean_url:
-            try:
-                clean_url = net_guard.validate_public_url(clean_url)
-            except net_guard.UnsafeURL as exc:
-                raise HTTPException(400, str(exc))
-    else:
-        try:
-            clean_url = net_guard.validate_public_url(clean_url)
-        except net_guard.UnsafeURL as exc:
-            raise HTTPException(400, str(exc))
+    clean_url = _validate_source_payload(data.kind, data.url, data.config or {})
     src = Source(
         name=clean_name,
         url=clean_url,
@@ -1081,13 +1605,14 @@ def update_admin_source(name: str, data: SourceUpdate, u=ADMIN, db=DB):
             )
     else:
         target_kind = data.kind or src.kind
+        target_cfg = data.config if data.config is not None else (src.config or {})
         if data.kind is not None:
             if data.kind == "builtin":
                 raise HTTPException(400, "Custom source cannot become builtin.")
             src.kind = data.kind
         if data.url is not None:
             clean_url = data.url.strip()
-            if target_kind != "search_query" or clean_url:
+            if target_kind not in ("search_query", "ats", "telegram_channel") or clean_url:
                 try:
                     clean_url = net_guard.validate_public_url(clean_url)
                 except net_guard.UnsafeURL as exc:
@@ -1096,6 +1621,8 @@ def update_admin_source(name: str, data: SourceUpdate, u=ADMIN, db=DB):
         if data.sector is not None:
             src.sector = data.sector
         if data.config is not None:
+            if target_kind in ("search_query", "ats", "telegram_channel"):
+                _validate_source_payload(target_kind, src.url or "", target_cfg)
             src.config = data.config
     if data.interval_min is not None:
         src.interval_min = data.interval_min

@@ -136,18 +136,29 @@ def deadline_changed(db, job, old):
 
 
 def save_rows(db, rows):
+    from . import scam_guard
+
     fresh = []
     for row in rows:
-        j = db.get(Job, row["id"])
+        data = dict(row)
+        if "trust_tier" not in data:
+            data["trust_tier"] = scam_guard.trust_tier_for(
+                data.get("url", ""),
+                source=data.get("source", ""),
+                origin_kind=data.get("origin_kind", "feed"),
+            )
+        j = db.get(Job, data["id"])
         if not j:
-            if row["deadline"] < today() or (row["closes"] and row["closes"] <= now()):
+            if data["deadline"] < today() or (
+                data.get("closes") and data["closes"] <= now()
+            ):
                 continue
-            j = Job(**row)
+            j = Job(**data)
             db.add(j)
             fresh.append(j)
         else:
             old = (j.deadline, j.closes)
-            for k, v in row.items():
+            for k, v in data.items():
                 setattr(j, k, v)
             j.last_seen = now()
             if old != (j.deadline, j.closes):
@@ -228,6 +239,7 @@ def sync(stop=None):
                         gathered[row["id"]] = row
 
         # Admin-managed dynamic custom sources use the pinned SSRF-guarded client
+        custom_rows = []
         with Session() as db:
             custom_sources = list(
                 db.scalars(
@@ -248,9 +260,17 @@ def sync(stop=None):
                     if src.checked and now() - src.checked < interval_sec:
                         continue
                     rows, error = [], None
+                    cfg_copy = dict(src.config or {})
+                    src_payload = {
+                        "name": src.name,
+                        "kind": src.kind,
+                        "url": src.url or "",
+                        "sector": src.sector or "private",
+                        "config": cfg_copy,
+                    }
                     try:
                         fetched, warnings = dynamic_sources.fetch_custom_source(
-                            safe_client, src
+                            safe_client, src_payload
                         )
                         rows.extend(fetched)
                         if not rows and warnings:
@@ -265,12 +285,12 @@ def sync(stop=None):
                             row_src.checked = now()
                             row_src.error = error
                             row_src.count = len({r["id"] for r in rows})
+                            if cfg_copy != (row_src.config or {}):
+                                row_src.config = dict(cfg_copy)
                             if not error:
                                 row_src.success = now()
-                    for row in rows:
-                        if row["id"] not in gathered or row["sector"] == "govt":
-                            gathered[row["id"]] = row
-        dedup = {}
+                    custom_rows.extend(rows)
+        dedup_map = {}
         for row in gathered.values():
             key = (
                 normalize(row["org"]),
@@ -287,10 +307,14 @@ def sync(stop=None):
                 )
             ):
                 continue
-            if key not in dedup or row["grade"]:
-                dedup[key] = row
+            if key not in dedup_map or row["grade"]:
+                dedup_map[key] = row
+        from . import dedup as canonical_dedup
+
         with Session.begin() as db:
-            save_rows(db, list(dedup.values()))
+            save_rows(db, list(dedup_map.values()))
+            for crow in custom_rows:
+                canonical_dedup.upsert_canonical_job(db, crow)
             db.execute(delete(Token).where(Token.expires <= now()))
         try:
             enrichment.index_topics()
@@ -354,7 +378,7 @@ def tick():
 
 
 def loop(stop, task):
-    from . import agent_scout, companion
+    from . import agent_scout, companion, radar
 
     offset = 0
     while not stop.is_set():
@@ -374,6 +398,8 @@ def loop(stop, task):
                 deliver()
             elif task == "scout":
                 agent_scout.run_due_watches(stop)
+            elif task == "radar":
+                radar.run_due_topics(stop)
             elif task == "briefings":
                 companion.run_scheduled_briefings()
             else:
@@ -384,6 +410,8 @@ def loop(stop, task):
             run_now.wait(MINUTES * 60)
         elif task == "scout":
             stop.wait(60)
+        elif task == "radar":
+            stop.wait(120)
         elif task == "briefings":
             stop.wait(300)
         else:

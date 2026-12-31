@@ -6,6 +6,8 @@ import {
   Bookmark,
   Bell,
   BriefcaseBusiness,
+  CalendarPlus,
+  Download,
   Search,
   UserRound,
   CalendarClock,
@@ -40,6 +42,8 @@ import {
   browserOn,
   datetime,
   dateLabel,
+  downloadIcs,
+  googleCalendarUrl,
   isHttpUrl,
   SAVED_STATUSES,
   savedStatusLabel,
@@ -59,10 +63,12 @@ import {
   CaptureForm,
   Channels,
   ClipperSection,
+  CoverLetterSection,
   EmployerPostForm,
   Modal,
   Preferences,
   ReminderForm,
+  ResetPasswordForm,
   ScoutPanel,
   type SharedPayload,
 } from "./Forms";
@@ -80,8 +86,45 @@ type Panel =
   | "capture"
   | "scout"
   | "employer"
+  | "reset"
   | "";
-const readRoute = () => location.hash.slice(1) || "explore";
+const readRoute = () => location.hash.slice(1).split("?")[0] || "explore";
+function readResetToken(): string {
+  if (!location.hash.startsWith("#reset")) return "";
+  const queryPart = location.hash.split("?")[1] || "";
+  return (new URLSearchParams(queryPart).get("token") || "").trim();
+}
+function formatAgeBadge(
+  age: NonNullable<Job["age_status"]>,
+  t: Translate,
+): string {
+  const y = age.age_years ?? 0;
+  const m = age.age_months ?? 0;
+  const base = t(
+    `বয়স ${toBnDigits(y)} বছর ${toBnDigits(m)} মাস`,
+    `Age ${y}y ${m}m`,
+  );
+  if (age.eligible === false) {
+    const underMin =
+      Boolean(age.under_min) ||
+      (typeof age.min_age === "number" && y < age.min_age);
+    if (underMin) {
+      const minA = age.min_age ?? 18;
+      return base + t(` < ${toBnDigits(minA)} বছর`, ` < ${minA}y`);
+    }
+    if (age.max_age !== null) {
+      return base + t(` > ${toBnDigits(age.max_age)} বছর`, ` > ${age.max_age}y`);
+    }
+    return base;
+  }
+  if (age.eligible === true && age.max_age !== null) {
+    return base + t(` ≤ ${toBnDigits(age.max_age)} বছর`, ` ≤ ${age.max_age}y`);
+  }
+  if (age.eligible === null) {
+    return base + " · " + t("কোটা অনুযায়ী যাচাই করুন", "Verify quota age rule");
+  }
+  return base;
+}
 function readShareParams(): SharedPayload | null {
   const params = new URLSearchParams(location.search);
   if (params.get("share") !== "1" && !params.has("share")) return null;
@@ -242,6 +285,7 @@ function Requirements({ job, t }: { job: Job; t: Translate }) {
     degree: t("ডিগ্রি বা বিষয়", "degree or major"),
     cgpa: t("সিজিপিএ", "CGPA"),
     experience: t("অভিজ্ঞতা", "experience"),
+    age: t("বয়সসীমা", "age limit"),
     ocr: t("স্ক্যান করা লেখা", "scanned text"),
     role: t("একাধিক পদের আলাদা শর্ত", "role-specific requirements"),
     semantic: t("AI-এর প্রস্তাবিত বিষয়", "AI topic suggestion"),
@@ -366,6 +410,7 @@ function App() {
   const [sharedCapture, setSharedCapture] = useState<SharedPayload | null>(() =>
     readShareParams(),
   );
+  const [resetToken, setResetToken] = useState(() => readResetToken());
   const [liveBusy, setLiveBusy] = useState(false),
     [liveResult, setLiveResult] = useState<LiveSearchResult | null>(null),
     [liveErr, setLiveErr] = useState("");
@@ -411,7 +456,40 @@ function App() {
     }
   };
   useEffect(() => {
+    const syncReset = () => {
+      const tok = readResetToken();
+      if (tok) {
+        setResetToken(tok);
+        history.replaceState(null, "", location.pathname + "#explore");
+        open("reset");
+        return true;
+      }
+      return false;
+    };
+    const searchParams = new URLSearchParams(location.search);
+    const [hashRoute, hashQuery = ""] = location.hash.split("?");
+    const hashParams = new URLSearchParams(hashQuery);
+    if (searchParams.get("auth_error") || hashParams.get("auth_error")) {
+      searchParams.delete("auth_error");
+      hashParams.delete("auth_error");
+      const nextSearch = searchParams.toString();
+      const nextHashQuery = hashParams.toString();
+      const nextHash =
+        hashRoute + (nextHashQuery ? "?" + nextHashQuery : "");
+      history.replaceState(
+        null,
+        "",
+        location.pathname + (nextSearch ? "?" + nextSearch : "") + nextHash,
+      );
+      flash(
+        bn
+          ? "গুগল লগইন সম্পন্ন হয়নি। অনুগ্রহ করে আবার চেষ্টা করুন।"
+          : "Google sign-in could not be completed. Please try again.",
+      );
+    }
+    syncReset();
     const changed = () => {
+      if (syncReset()) return;
       route(readRoute());
       open("");
       query("");
@@ -420,6 +498,15 @@ function App() {
     };
     const message = (e: MessageEvent) => {
       if (e.data === "inbox") go("inbox");
+      else if (
+        e.data &&
+        typeof e.data === "object" &&
+        e.data.type === "navigate" &&
+        typeof e.data.url === "string"
+      ) {
+        const hashIdx = e.data.url.indexOf("#");
+        go(hashIdx >= 0 ? e.data.url.slice(hashIdx + 1) : "inbox");
+      }
     };
     addEventListener("hashchange", changed);
     navigator.serviceWorker?.addEventListener("message", message);
@@ -552,12 +639,16 @@ function App() {
   showing.sort((a, b) =>
     sort === "soon"
       ? a.deadline.localeCompare(b.deadline)
-      : (current === "matches"
-          ? Number(!!a.review.length) - Number(!!b.review.length)
-          : 0) ||
-        b.first_seen - a.first_seen ||
-        Number(!!b.grade) - Number(!!a.grade) ||
-        a.title.localeCompare(b.title),
+      : sort === "score" && current === "matches"
+        ? (b.score ?? 0) - (a.score ?? 0) ||
+          Number(!!a.review.length) - Number(!!b.review.length) ||
+          b.first_seen - a.first_seen
+        : (current === "matches"
+            ? Number(!!a.review.length) - Number(!!b.review.length)
+            : 0) ||
+          b.first_seen - a.first_seen ||
+          Number(!!b.grade) - Number(!!a.grade) ||
+          a.title.localeCompare(b.title),
   );
   const pages = Math.max(1, Math.ceil(showing.length / 12)),
     index = Math.min(page, pages);
@@ -982,6 +1073,11 @@ function App() {
                           <option value="new">
                             {t("নতুন আগে", "Recently found")}
                           </option>
+                          {current === "matches" && (
+                            <option value="score">
+                              {t("সেরা মিল আগে", "Best match")}
+                            </option>
+                          )}
                           <option value="soon">
                             {t("শেষ সময় আগে", "Closing soon")}
                           </option>
@@ -1096,6 +1192,32 @@ function App() {
                                   ? t("সরকারি", "Government")
                                   : t("বেসরকারি", "Non-govt")}
                               </span>
+                              {current === "matches" &&
+                                typeof j.score === "number" &&
+                                j.score > 0 && (
+                                  <span className="tag official">
+                                    {t(
+                                      toBnDigits(Math.round(j.score)) + "%",
+                                      Math.round(j.score) + "%",
+                                    )}
+                                  </span>
+                                )}
+                              {current === "matches" &&
+                                j.age_status &&
+                                j.age_status.age_years !== null && (
+                                  <span
+                                    className={
+                                      "tag " +
+                                      (j.age_status.eligible === true
+                                        ? "official"
+                                        : j.age_status.eligible === false
+                                          ? "rejected"
+                                          : "caution")
+                                    }
+                                  >
+                                    {formatAgeBadge(j.age_status, t)}
+                                  </span>
+                                )}
                               <ProvenanceTags job={j} t={t} />
                               {!!j.grade && (
                                 <b>
@@ -1402,10 +1524,35 @@ function App() {
           {panel === "employer" && (
             <EmployerPostForm t={t} done={() => open("")} />
           )}
+          {panel === "reset" && resetToken && (
+            <ResetPasswordForm
+              token={resetToken}
+              t={t}
+              done={() => {
+                setResetToken("");
+                void reload();
+                open("login");
+                flash(
+                  t(
+                    "পাসওয়ার্ড আপডেট হয়েছে — নতুন পাসওয়ার্ড দিয়ে লগইন করুন।",
+                    "Password updated — sign in with your new password.",
+                  ),
+                );
+              }}
+            />
+          )}
           {panel === "detail" && selected && (
             <div className="form">
               <div className="meta">
                 <span className="green">{selected.source}</span>
+                {typeof selected.score === "number" && selected.score > 0 && (
+                  <span className="tag official">
+                    {t(
+                      `${toBnDigits(Math.round(selected.score))}% মিল`,
+                      `${Math.round(selected.score)}% match`,
+                    )}
+                  </span>
+                )}
                 <ProvenanceTags job={selected} t={t} />
               </div>
               <h2 id="modal-heading">{selected.title}</h2>
@@ -1431,6 +1578,51 @@ function App() {
                 <div className="matchline">
                   <Check />{" "}
                   {selected.reasons.map((g) => subjectLabel(g, t)).join(" · ")}
+                </div>
+              )}
+              {selected.age_status &&
+                selected.age_status.age_years !== null && (
+                  <div className="skillgap">
+                    <div className="meta">
+                      <span
+                        className={
+                          "tag " +
+                          (selected.age_status.eligible === true
+                            ? "official"
+                            : selected.age_status.eligible === false
+                              ? "rejected"
+                              : "caution")
+                        }
+                      >
+                        {formatAgeBadge(selected.age_status, t)}
+                      </span>
+                      {selected.age_status.cutoff && (
+                        <small>
+                          {t("হিসাবের তারিখ", "As of")}{" "}
+                          {dateLabel(selected.age_status.cutoff)}
+                        </small>
+                      )}
+                    </div>
+                    <small>
+                      {t(
+                        "আবেদনের আগে মূল বিজ্ঞপ্তিতে বয়সসীমা ও হিসাবের তারিখ যাচাই করুন।",
+                        "Verify the exact age limit and cutoff date in the official circular.",
+                      )}
+                    </small>
+                  </div>
+                )}
+              {!!selected.missing_skills?.length && (
+                <div className="skillgap">
+                  <small>
+                    {t("প্রস্তুতির দক্ষতা", "Skills to strengthen")}
+                  </small>
+                  <div className="meta">
+                    {selected.missing_skills.map((sk) => (
+                      <span className="tag personal" key={sk}>
+                        {sk}
+                      </span>
+                    ))}
+                  </div>
                 </div>
               )}
               {selected.location && (
@@ -1517,6 +1709,26 @@ function App() {
                   {t("রিমাইন্ডার", "Remind me")}
                 </button>
               </div>
+              <div className="calrow">
+                <a
+                  className="calbtn"
+                  href={googleCalendarUrl(selected)}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <CalendarPlus />
+                  {t("গুগল ক্যালেন্ডার", "Google Calendar")}
+                </a>
+                <button
+                  type="button"
+                  className="calbtn"
+                  onClick={() => downloadIcs(selected)}
+                >
+                  <Download />
+                  .ics
+                </button>
+              </div>
+              {user && <CoverLetterSection jobId={selected.id} t={t} />}
               {user && s.saved?.includes(selected.id) && (
                 <SavedPipelineDetail
                   jobId={selected.id}

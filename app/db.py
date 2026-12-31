@@ -78,6 +78,7 @@ class Plan(Base):
     social_captures_per_day = Column(Integer, nullable=False, default=2)
     auto_reminders = Column(Boolean, nullable=False, default=False)
     briefings = Column(Boolean, nullable=False, default=False)
+    push = Column(Boolean, nullable=False, default=True, server_default=true())
 
 
 class User(Base):
@@ -95,6 +96,7 @@ class User(Base):
     mail_on = Column(Boolean, default=False)
     tg_chat = Column(String, unique=True)
     tg_on = Column(Boolean, default=False)
+    push_on = Column(Boolean, nullable=False, default=False, server_default=false())
     created = Column(Integer, default=now)
     version = Column(Integer, default=0)
 
@@ -307,6 +309,17 @@ class CaptureEvent(Base):
     created = Column(Integer, default=now, index=True)
 
 
+class PushSubscription(Base):
+    __tablename__ = "push_subscriptions"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(ForeignKey("users.id"), index=True, nullable=False)
+    endpoint = Column(String, nullable=False, unique=True)
+    p256dh = Column(String, nullable=False)
+    auth = Column(String, nullable=False)
+    user_agent = Column(String, nullable=False, default="", server_default=text("''"))
+    created = Column(Integer, default=now)
+
+
 class RadarTopic(Base):
     __tablename__ = "radar_topics"
     id = Column(Integer, primary_key=True)
@@ -403,6 +416,7 @@ PRO_DEFAULTS = {
     "reminder_limit": 0,
     "email": True,
     "telegram": True,
+    "push": True,
     "agent_runs_per_day": 4,
     "ai_watches_limit": 5,
     "social_captures_per_day": 30,
@@ -414,6 +428,7 @@ FREE_DEFAULTS = {
     "reminder_limit": 0,
     "email": True,
     "telegram": True,
+    "push": True,
     "agent_runs_per_day": 0,
     "ai_watches_limit": 0,
     "social_captures_per_day": 2,
@@ -437,6 +452,10 @@ def migrate(bind=None):
             ("social_captures_per_day", "INTEGER NOT NULL DEFAULT 2"),
             ("auto_reminders", f"BOOLEAN NOT NULL DEFAULT {false_lit}"),
             ("briefings", f"BOOLEAN NOT NULL DEFAULT {false_lit}"),
+            ("push", f"BOOLEAN NOT NULL DEFAULT {true_lit}"),
+        ],
+        "users": [
+            ("push_on", f"BOOLEAN NOT NULL DEFAULT {false_lit}"),
         ],
         "sources": [
             ("kind", "VARCHAR NOT NULL DEFAULT 'builtin'"),

@@ -11,13 +11,13 @@ from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import delete, func, select, text, update
@@ -25,6 +25,7 @@ from sqlalchemy.exc import IntegrityError
 
 from . import (
     agent_scout,
+    career_ai,
     companion,
     dedup,
     dynamic_sources,
@@ -49,6 +50,7 @@ from .db import (
     Job,
     Notice,
     Plan,
+    PushSubscription,
     RadarTopic,
     Reminder,
     Saved,
@@ -251,6 +253,195 @@ class Credentials(BaseModel):
     name: str = Field(default="", max_length=70)
 
 
+class ForgotInput(BaseModel):
+    email: EmailStr
+
+
+class ResetInput(BaseModel):
+    token: str = Field(min_length=10, max_length=200)
+    password: str = Field(min_length=10, max_length=128)
+
+
+OAUTH_COOKIE = "__Host-jobwatch_oauth" if SECURE else "jobwatch_oauth"
+
+
+def _google_configured() -> bool:
+    return bool(
+        (os.getenv("GOOGLE_CLIENT_ID") or "").strip()
+        and (os.getenv("GOOGLE_CLIENT_SECRET") or "").strip()
+    )
+
+
+def _oauth_client() -> httpx.Client:
+    return httpx.Client(trust_env=False, follow_redirects=False, timeout=15.0)
+
+
+@app.post("/api/auth/forgot")
+def forgot_password(data: ForgotInput, req: Request, db=DB):
+    address = str(data.email).lower()
+    limit(("forgot-ip", req.client.host), 5, 600)
+    limit(("forgot-email", address), 3, 3600)
+    u = db.scalar(select(User).where(User.email == address))
+    if u and u.active and messaging.configured()["email"]:
+        raw = messaging.secret(db, u, "reset", lifetime=1800)
+        db.commit()
+        reset_link = f"{PUBLIC}/#reset?token={raw}"
+        try:
+            messaging.mail(
+                u.email,
+                "JobWatch BD · Password reset",
+                f"Reset your JobWatch BD password within 30 minutes:\n{reset_link}\n\n"
+                "If you did not request this, you can safely ignore this message.",
+            )
+        except Exception as exc:  # noqa: BLE001 - never leak account existence or SMTP errors
+            worker.log.warning("Password reset mail failed: %s", type(exc).__name__)
+    return {"ok": True}
+
+
+@app.post("/api/auth/reset")
+def reset_password(data: ResetInput, req: Request, db=DB):
+    limit(("reset-ip", req.client.host), 10, 600)
+    tok = db.get(Token, messaging.digest(data.token.strip()))
+    if not tok or tok.kind != "reset" or tok.expires <= now():
+        raise HTTPException(400, "Invalid or expired password reset token.")
+    u = db.get(User, tok.user_id)
+    if not u or not u.active:
+        raise HTTPException(400, "Account not available.")
+    u.password = hasher.hash(data.password)
+    db.delete(tok)
+    db.execute(
+        delete(Token).where(Token.user_id == u.id, Token.kind == "session")
+    )
+    db.commit()
+    return {"ok": True}
+
+
+@app.get("/api/auth/google")
+def google_auth_start(req: Request):
+    limit(("oauth-start", req.client.host), 20, 600)
+    if not _google_configured():
+        raise HTTPException(503, "Google Sign-In is not configured on this server.")
+    state_val = secrets.token_urlsafe(24)
+    verifier = secrets.token_urlsafe(48)
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    params = urlencode(
+        {
+            "client_id": os.environ["GOOGLE_CLIENT_ID"].strip(),
+            "redirect_uri": f"{PUBLIC}/api/auth/google/callback",
+            "response_type": "code",
+            "scope": "openid email profile",
+            "state": state_val,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "prompt": "select_account",
+        }
+    )
+    res = RedirectResponse(
+        f"https://accounts.google.com/o/oauth2/v2/auth?{params}", status_code=302
+    )
+    res.set_cookie(
+        OAUTH_COOKIE,
+        f"{state_val}:{verifier}",
+        max_age=600,
+        httponly=True,
+        secure=SECURE,
+        samesite="lax",
+    )
+    return res
+
+
+@app.get("/api/auth/google/callback")
+def google_auth_callback(
+    req: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+    db=DB,
+):
+    limit(("oauth-cb", req.client.host), 20, 600)
+
+    def _fail():
+        r = RedirectResponse("/?auth_error=1#explore", status_code=302)
+        r.delete_cookie(OAUTH_COOKIE, secure=SECURE, httponly=True)
+        return r
+
+    if not _google_configured() or error or not code or not state:
+        return _fail()
+
+    raw_cookie = req.cookies.get(OAUTH_COOKIE, "")
+    stored_state, sep, verifier = raw_cookie.partition(":")
+    if not sep or not stored_state or not verifier or not hmac.compare_digest(
+        state, stored_state
+    ):
+        return _fail()
+
+    try:
+        with _oauth_client() as client:
+            tok_resp = client.post(
+                "https://oauth2.googleapis.com/token",
+                data={
+                    "client_id": os.environ["GOOGLE_CLIENT_ID"].strip(),
+                    "client_secret": os.environ["GOOGLE_CLIENT_SECRET"].strip(),
+                    "code": code,
+                    "code_verifier": verifier,
+                    "grant_type": "authorization_code",
+                    "redirect_uri": f"{PUBLIC}/api/auth/google/callback",
+                },
+            )
+            tok_resp.raise_for_status()
+            access_token = tok_resp.json().get("access_token")
+            if not access_token:
+                return _fail()
+            info_resp = client.get(
+                "https://openidconnect.googleapis.com/v1/userinfo",
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            info_resp.raise_for_status()
+            info = info_resp.json()
+    except Exception:  # noqa: BLE001
+        return _fail()
+
+    email = str(info.get("email") or "").strip().lower()
+    if not email or info.get("email_verified") is not True:
+        return _fail()
+
+    u = db.scalar(select(User).where(User.email == email))
+    if u:
+        if not u.active:
+            return _fail()
+        if not u.verified:
+            # Neutralize pre-hijacked unverified local account passwords & sessions
+            u.password = hasher.hash(secrets.token_urlsafe(32))
+            db.execute(
+                delete(Token).where(Token.user_id == u.id, Token.kind == "session")
+            )
+        u.verified = True
+    else:
+        display_name = (str(info.get("name") or "").strip() or email.split("@")[0])[:70]
+        u = User(
+            email=email,
+            name=display_name,
+            password=hasher.hash(secrets.token_urlsafe(32)),
+            verified=True,
+        )
+        db.add(u)
+        db.flush()
+
+    age = 86400 * 14
+    raw_session = messaging.secret(db, u, "session", age)
+    db.commit()
+    res = RedirectResponse("/#explore", status_code=302)
+    res.set_cookie(
+        COOKIE, raw_session, max_age=age, httponly=True, secure=SECURE, samesite="lax"
+    )
+    res.delete_cookie(OAUTH_COOKIE, secure=SECURE, httponly=True)
+    return res
+
+
 @app.post("/api/auth/{mode}")
 def auth(
     mode: Literal["signup", "login"],
@@ -319,14 +510,30 @@ class Profile(BaseModel):
     auto_remind: bool = False
     briefing_mode: Literal["off", "daily", "weekly"] = "off"
     briefing_hour: int = Field(default=9, ge=0, le=23)
+    birth_date: str = Field(default="", max_length=10)
+    age_quota: Literal[
+        "general", "freedom_fighter", "disabled", "departmental"
+    ] = "general"
+    skills: list[str] = Field(default_factory=list, max_length=30)
 
 
 @app.put("/api/profile")
 def profile(p: Profile, u=AUTH, db=DB):
-    if any(len(s) > 70 or "," in s or not s.strip() for s in p.subjects) or any(
-        len(w) > 70 for w in p.keywords
+    if (
+        any(len(s) > 70 or "," in s or not s.strip() for s in p.subjects)
+        or any(len(w) > 70 for w in p.keywords)
+        or any(len(sk) > 50 for sk in p.skills)
     ):
-        raise HTTPException(400, "Invalid subject or keyword.")
+        raise HTTPException(400, "Invalid subject, keyword, or skill.")
+    bd = p.birth_date.strip()
+    if bd:
+        try:
+            parsed_bd = date.fromisoformat(bd)
+        except ValueError:
+            raise HTTPException(400, "Birth date must be YYYY-MM-DD.")
+        if parsed_bd < date(1940, 1, 1) or parsed_bd > date.fromisoformat(today()):
+            raise HTTPException(400, "Birth date must be between 1940-01-01 and today.")
+        bd = parsed_bd.isoformat()
     plan = db.get(Plan, effective(u))
     if p.auto_remind and (not plan or not plan.auto_reminders):
         raise HTTPException(403, "Pro plan required for automatic deadline reminders.")
@@ -334,9 +541,11 @@ def profile(p: Profile, u=AUTH, db=DB):
         raise HTTPException(403, "Pro plan required for smart briefings.")
     p.subjects = list(dict.fromkeys(s.strip() for s in p.subjects))
     p.keywords = [w.strip() for w in p.keywords if w.strip()]
+    p.skills = list(dict.fromkeys(sk.strip() for sk in p.skills if sk.strip()))
     p.degree = p.degree.strip()
     p.location = p.location.strip()
     p.goal_prompt = p.goal_prompt.strip()
+    p.birth_date = bd
     u.profile = p.model_dump()
     with worker.matching_lock:
         worker.alert_matches(db, u, worker.open_jobs(db, u.id), initial=True)
@@ -344,6 +553,140 @@ def profile(p: Profile, u=AUTH, db=DB):
             companion.sync_user_auto_reminders(db, u)
         db.commit()
     return {"ok": True}
+
+
+class CvUploadInput(BaseModel):
+    pdf_base64: str = Field(min_length=16, max_length=6_000_000)
+
+
+@app.post("/api/profile/parse-cv")
+def parse_cv(data: CvUploadInput, u=AUTH):
+    limit(("cv-parse", u.id), 5, 3600)
+    raw_b64 = data.pdf_base64.strip()
+    if "," in raw_b64 and raw_b64[:40].lower().startswith("data:"):
+        raw_b64 = raw_b64.split(",", 1)[1]
+    try:
+        pdf_bytes = base64.b64decode(raw_b64, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(400, "Invalid base64 PDF payload.")
+    try:
+        result = career_ai.parse_cv_pdf(pdf_bytes, user_name=u.name)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, **result}
+
+
+class CoverLetterInput(BaseModel):
+    lang: Literal["bn", "en"] = "en"
+    note: str = Field(default="", max_length=250)
+
+
+@app.post("/api/jobs/{jid}/cover-letter")
+def create_cover_letter(jid: str, data: CoverLetterInput, u=AUTH, db=DB):
+    plan = db.get(Plan, effective(u))
+    if not plan or not plan.briefings:
+        raise HTTPException(403, "Pro plan required for AI cover letter drafting.")
+    limit(("cover-letter", u.id), 10, 86400)
+    job = valid_job(db, jid, u.id)
+    draft = career_ai.draft_cover_letter(
+        job, u.profile, lang=data.lang, note=data.note
+    )
+    return {"ok": True, **draft}
+
+
+class PushKeys(BaseModel):
+    p256dh: str = Field(min_length=10, max_length=300)
+    auth: str = Field(min_length=6, max_length=200)
+
+
+class PushSubscribeInput(BaseModel):
+    endpoint: str = Field(min_length=12, max_length=2000)
+    keys: PushKeys
+
+
+@app.post("/api/push/subscribe")
+def subscribe_push(data: PushSubscribeInput, req: Request, u=AUTH, db=DB):
+    limit(("push-sub", u.id), 20, 3600)
+    plan = db.get(Plan, effective(u))
+    if not messaging.configured()["push"] or not plan or not plan.push:
+        raise HTTPException(
+            400, "Web Push requires server VAPID setup and plan access."
+        )
+    try:
+        clean_ep = net_guard.validate_public_url(data.endpoint)
+    except net_guard.UnsafeURL as exc:
+        raise HTTPException(400, str(exc))
+    existing = db.scalar(
+        select(PushSubscription).where(PushSubscription.endpoint == clean_ep)
+    )
+    ua = (req.headers.get("user-agent") or "")[:200]
+    if existing:
+        if existing.user_id != u.id:
+            raise HTTPException(409, "Push endpoint belongs to another account.")
+        existing.p256dh = data.keys.p256dh.strip()
+        existing.auth = data.keys.auth.strip()
+        existing.user_agent = ua
+    else:
+        current_count = (
+            db.scalar(
+                select(func.count(PushSubscription.id)).where(
+                    PushSubscription.user_id == u.id
+                )
+            )
+            or 0
+        )
+        if current_count >= 10:
+            raise HTTPException(
+                400,
+                "Maximum of 10 push devices reached. Remove an old device first.",
+            )
+        db.add(
+            PushSubscription(
+                user_id=u.id,
+                endpoint=clean_ep,
+                p256dh=data.keys.p256dh.strip(),
+                auth=data.keys.auth.strip(),
+                user_agent=ua,
+            )
+        )
+    u.push_on = True
+    db.flush()
+    count = (
+        db.scalar(
+            select(func.count(PushSubscription.id)).where(
+                PushSubscription.user_id == u.id
+            )
+        )
+        or 0
+    )
+    db.commit()
+    return {"ok": True, "push_devices": int(count)}
+
+
+@app.delete("/api/push/subscribe")
+def unsubscribe_push(endpoint: str | None = None, u=AUTH, db=DB):
+    if endpoint:
+        db.execute(
+            delete(PushSubscription).where(
+                PushSubscription.user_id == u.id,
+                PushSubscription.endpoint == endpoint.strip(),
+            )
+        )
+    else:
+        db.execute(
+            delete(PushSubscription).where(PushSubscription.user_id == u.id)
+        )
+    remaining = (
+        db.scalar(
+            select(func.count(PushSubscription.id)).where(
+                PushSubscription.user_id == u.id
+            )
+        )
+        or 0
+    )
+    u.push_on = remaining > 0
+    db.commit()
+    return {"ok": True, "push_devices": int(remaining)}
 
 
 def valid_job(db, jid, user_id=None):
@@ -523,7 +866,7 @@ def plan_info(db):
     return [
         fields(
             p,
-            "id reminder_limit email telegram agent_runs_per_day ai_watches_limit social_captures_per_day auto_reminders briefings",
+            "id reminder_limit email telegram push agent_runs_per_day ai_watches_limit social_captures_per_day auto_reminders briefings",
         )
         for p in db.scalars(select(Plan).order_by(Plan.id))
     ]
@@ -647,12 +990,22 @@ def state(u=OPTIONAL, db=DB):
                 )
             )
         )
+        push_devices = (
+            db.scalar(
+                select(func.count(PushSubscription.id)).where(
+                    PushSubscription.user_id == u.id
+                )
+            )
+            or 0
+        )
         personal = {
             "user": {
                 **fields(
-                    u, "id name email admin profile verified mail_on tg_on pro_until"
+                    u,
+                    "id name email admin profile verified mail_on tg_on push_on pro_until",
                 ),
                 "plan": effective(u),
+                "push_devices": int(push_devices),
             },
             "saved": [s.job_id for s in saved_rows],
             "saved_meta": {
@@ -679,10 +1032,15 @@ def state(u=OPTIONAL, db=DB):
             "quotas": user_quotas(db, u, len(watches)),
             "clipper_configured": has_clipper,
         }
+    msg_cfg = messaging.configured()
     return dict(
         **personal,
         config={
-            **messaging.configured(),
+            **msg_cfg,
+            "vapid_public_key": (
+                (os.getenv("VAPID_PUBLIC_KEY") or "").strip() if msg_cfg["push"] else ""
+            ),
+            "google_auth": _google_configured(),
             "search": search_ok,
             "search_provider": search_prov,
             "search_providers": search_providers.active_providers(),
@@ -1902,6 +2260,7 @@ class Options(BaseModel):
     reminder_limit: int = Field(ge=0, le=100000)
     email: bool
     telegram: bool
+    push: bool | None = None
     agent_runs_per_day: int | None = Field(default=None, ge=0, le=500)
     ai_watches_limit: int | None = Field(default=None, ge=0, le=100)
     social_captures_per_day: int | None = Field(default=None, ge=0, le=500)

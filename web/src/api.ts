@@ -19,6 +19,17 @@ export type Job = {
   trust_tier?: "official" | "portal" | "social";
   also_seen_on?: { source: string; url: string }[];
   scam_flags?: string[];
+  score?: number;
+  missing_skills?: string[];
+  age_status?: {
+    eligible: boolean | null;
+    age_years: number | null;
+    age_months: number | null;
+    min_age?: number | null;
+    under_min?: boolean;
+    max_age: number | null;
+    cutoff: string | null;
+  } | null;
   raw_excerpt?: string | null;
   pdf: {
     status?: "evidence" | "review" | "error" | "no_attachment";
@@ -54,11 +65,15 @@ export type Profile = {
   auto_remind?: boolean;
   briefing_mode?: "off" | "daily" | "weekly";
   briefing_hour?: number;
+  birth_date?: string;
+  age_quota?: "general" | "freedom_fighter" | "disabled" | "departmental";
+  skills?: string[];
 };
 export type Plan = {
   id: string;
   email: boolean;
   telegram: boolean;
+  push?: boolean;
   reminder_limit: number;
   agent_runs_per_day: number;
   ai_watches_limit: number;
@@ -230,6 +245,29 @@ export type CaptureResult = {
   auto_reminders_armed?: number;
   submission_id?: number | null;
 };
+export type CvParseFields = {
+  degree?: string;
+  cgpa?: number | null;
+  experience?: number | null;
+  subjects?: string[];
+  skills?: string[];
+  location?: string;
+};
+export type CvParseResult = CvParseFields & {
+  ok?: boolean;
+  suggested?: CvParseFields;
+  profile?: CvParseFields;
+  warnings?: string[];
+  pages_read?: number;
+};
+export type CoverLetterResult = {
+  ok?: boolean;
+  subject?: string;
+  body?: string;
+  draft?: string;
+  text?: string;
+  ai_used?: boolean;
+};
 export type User = {
   id: number;
   name: string;
@@ -241,6 +279,8 @@ export type User = {
   profile: Profile;
   mail_on: boolean;
   tg_on: boolean;
+  push_on?: boolean;
+  push_devices?: number;
 };
 export type Notice = {
   id: number;
@@ -269,6 +309,9 @@ export type State = {
   config: {
     email: boolean;
     telegram: boolean;
+    push?: boolean;
+    vapid_public_key?: string;
+    google_auth?: boolean;
     search?: boolean;
     search_provider?: string;
     search_providers?: string[];
@@ -500,4 +543,95 @@ export async function showNotice(id: number, n: Notice) {
       location.hash = "inbox";
     };
   }
+}
+function utcStamp(ms: number) {
+  return new Date(ms)
+    .toISOString()
+    .replace(/[-:]/g, "")
+    .replace(/\.\d{3}Z$/, "Z");
+}
+function calendarWindow(job: Job) {
+  let startMs = job.closes
+    ? job.closes * 1000
+    : Date.parse(job.deadline + "T09:00:00+06:00");
+  if (Number.isNaN(startMs)) startMs = Date.now() + 86400_000;
+  return { start: utcStamp(startMs), end: utcStamp(startMs + 1800_000) };
+}
+export function googleCalendarUrl(job: Job): string {
+  const { start, end } = calendarWindow(job);
+  const details = [
+    job.org,
+    job.info,
+    isHttpUrl(job.url) ? "Source: " + job.url : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  const params = new URLSearchParams({
+    action: "TEMPLATE",
+    text: `Deadline: ${job.title} (${job.org})`,
+    dates: `${start}/${end}`,
+    details,
+  });
+  if (job.location) params.set("location", job.location);
+  return "https://calendar.google.com/calendar/render?" + params.toString();
+}
+function icsEscape(v: string) {
+  return v
+    .replace(/\\/g, "\\\\")
+    .replace(/\r?\n/g, "\\n")
+    .replace(/([,;])/g, "\\$1");
+}
+export function downloadIcs(job: Job): void {
+  const { start, end } = calendarWindow(job);
+  const safeUrl = isHttpUrl(job.url) ? job.url.replace(/[\r\n]+/g, "") : "";
+  const desc = [job.org, job.info, safeUrl].filter(Boolean).join("\n");
+  const lines = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//JobWatch BD//Deadline Calendar//EN",
+    "BEGIN:VEVENT",
+    `UID:${job.id}@jobwatch.bd`,
+    `DTSTAMP:${utcStamp(Date.now())}`,
+    `DTSTART:${start}`,
+    `DTEND:${end}`,
+    `SUMMARY:${icsEscape(`Deadline: ${job.title} (${job.org})`)}`,
+    `DESCRIPTION:${icsEscape(desc)}`,
+    ...(job.location ? [`LOCATION:${icsEscape(job.location)}`] : []),
+    ...(safeUrl ? [`URL:${safeUrl}`] : []),
+    "BEGIN:VALARM",
+    "TRIGGER:-P1D",
+    "ACTION:DISPLAY",
+    `DESCRIPTION:${icsEscape(`Tomorrow: ${job.title}`)}`,
+    "END:VALARM",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ];
+  const slug =
+    job.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 48) || "jobwatch-deadline";
+  const blob = new Blob([lines.join("\r\n") + "\r\n"], {
+    type: "text/calendar;charset=utf-8",
+  });
+  const href = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = `${slug}.ics`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
+export function urlBase64ToUint8Array(
+  base64String: string,
+): Uint8Array<ArrayBuffer> {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(base64);
+  const buffer = new ArrayBuffer(raw.length);
+  const output = new Uint8Array(buffer);
+  for (let i = 0; i < raw.length; i++) output[i] = raw.charCodeAt(i);
+  return output;
 }

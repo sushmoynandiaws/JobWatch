@@ -9,12 +9,17 @@ import {
 import {
   ArrowRight,
   Bell,
+  BellRing,
   BriefcaseBusiness,
   CalendarClock,
+  CalendarPlus,
   Check,
   ChevronDown,
   Copy,
+  Download,
   ExternalLink,
+  FileText,
+  Globe,
   KeyRound,
   Mail,
   Monitor,
@@ -28,16 +33,22 @@ import {
   X,
 } from "lucide-react";
 import {
+  ApiError,
   api,
   browserOn,
   captureWarningLabel,
   subjectLabel,
   datetime,
   dateLabel,
+  downloadIcs,
+  googleCalendarUrl,
   toBnDigits,
+  urlBase64ToUint8Array,
   watchStatusLabel,
   type AgentWatch,
   type CaptureResult,
+  type CoverLetterResult,
+  type CvParseResult,
   type Job,
   type State,
   type Translate,
@@ -100,21 +111,77 @@ function useAction() {
 }
 
 export function Auth({
+  s,
   t,
   done,
   reload,
   register,
 }: Props & { register: boolean }) {
-  const [signup, set] = useState(register);
+  const [mode, setMode] = useState<"login" | "signup" | "forgot">(
+    register ? "signup" : "login",
+  );
+  const [forgotSent, setForgotSent] = useState(false);
   const { busy, run, feedback } = useAction();
+  const signup = mode === "signup";
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const fields = Object.fromEntries(new FormData(e.currentTarget));
     void run(async () => {
+      if (mode === "forgot") {
+        await api("auth/forgot", "POST", { email: fields.email });
+        setForgotSent(true);
+        return;
+      }
       await api("auth/" + (signup ? "signup" : "login"), "POST", fields);
       await reload();
       done();
     });
+  }
+  if (mode === "forgot") {
+    return (
+      <form onSubmit={submit} className="form">
+        <img width="40" height="40" src="/brand.svg" alt="" />
+        <h2 id="modal-heading">
+          {t("পাসওয়ার্ড রিসেট করুন", "Reset your password")}
+        </h2>
+        {forgotSent ? (
+          <div className="callout">
+            {t(
+              "এই ইমেইলে অ্যাকাউন্ট থাকলে পাসওয়ার্ড রিসেট লিংক পাঠানো হয়েছে। আপনার ইনবক্স দেখুন।",
+              "If an account exists for that email, a password reset link has been sent. Please check your inbox.",
+            )}
+          </div>
+        ) : (
+          <>
+            <p>
+              {t(
+                "আপনার অ্যাকাউন্টের ইমেইল লিখুন। রিসেট লিংক পাঠানো হবে।",
+                "Enter your account email and we will send you a password reset link.",
+              )}
+            </p>
+            <label>
+              {t("ইমেইল", "Email")}
+              <input required type="email" name="email" autoComplete="email" />
+            </label>
+            {feedback}
+            <button disabled={busy} className="primary" type="submit">
+              {t("রিসেট লিংক পাঠান", "Send reset link")}
+              <ArrowRight />
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          className="link"
+          onClick={() => {
+            setMode("login");
+            setForgotSent(false);
+          }}
+        >
+          {t("লগইনে ফিরে যান", "Back to sign in")}
+        </button>
+      </form>
+    );
   }
   return (
     <form onSubmit={submit} className="form">
@@ -124,6 +191,12 @@ export function Auth({
           ? t("ফ্রি অ্যাকাউন্ট খুলুন", "Create your account")
           : t("লগইন করুন", "Sign in")}
       </h2>
+      {s.config.google_auth && (
+        <a className="external" href="/api/auth/google">
+          <Globe />
+          {t("গুগল দিয়ে লগইন", "Continue with Google")}
+        </a>
+      )}
       {signup && (
         <label>
           {t("নাম", "Name")}
@@ -153,7 +226,23 @@ export function Auth({
           : t("লগইন", "Sign in")}
         <ArrowRight />
       </button>
-      <button type="button" className="link" onClick={() => set(!signup)}>
+      {!signup && (
+        <button
+          type="button"
+          className="link"
+          onClick={() => {
+            setForgotSent(false);
+            setMode("forgot");
+          }}
+        >
+          {t("পাসওয়ার্ড ভুলে গেছেন?", "Forgot password?")}
+        </button>
+      )}
+      <button
+        type="button"
+        className="link"
+        onClick={() => setMode(signup ? "login" : "signup")}
+      >
         {signup
           ? t("অ্যাকাউন্ট আছে? লগইন করুন", "Already registered? Sign in")
           : t("নতুন? ফ্রি অ্যাকাউন্ট খুলুন", "New here? Create an account")}
@@ -172,6 +261,7 @@ function formatDhakaHour(hour: number, t: Translate) {
   const period = hour < 16 ? "দুপুর" : hour < 19 ? "বিকাল" : "রাত";
   return t(`${period} ${toBnDigits(h12)}:০০ (ঢাকা)`, `${h12}:00 PM (Dhaka)`);
 }
+const MAX_CV_BYTES = 4 * 1024 * 1024;
 export function Preferences({ s, t, done, reload }: Props) {
   const p: Profile = s.user!.profile.subjects
     ? s.user!.profile
@@ -192,6 +282,28 @@ export function Preferences({ s, t, done, reload }: Props) {
   const [custom, setCustom] = useState(
     p.subjects.filter((g) => !s.subjects.includes(g)).join(", "),
   );
+  const [locationVal, setLocationVal] = useState(p.location || "");
+  const [degreeVal, setDegreeVal] = useState(p.degree || "");
+  const [cgpaVal, setCgpaVal] = useState(
+    p.cgpa !== undefined && p.cgpa !== null ? String(p.cgpa) : "",
+  );
+  const [expVal, setExpVal] = useState(
+    p.experience !== undefined && p.experience !== null
+      ? String(p.experience)
+      : "",
+  );
+  const [birthDate, setBirthDate] = useState(p.birth_date || "");
+  const [ageQuota, setAgeQuota] = useState<
+    "general" | "freedom_fighter" | "disabled" | "departmental"
+  >(p.age_quota || "general");
+  const [skillsVal, setSkillsVal] = useState((p.skills || []).join(", "));
+  const [cvBusy, setCvBusy] = useState(false);
+  const [cvMsg, setCvMsg] = useState("");
+  const [cvWarnings, setCvWarnings] = useState<string[]>([]);
+  const [cvErr, setCvErr] = useState("");
+  const dhakaToday = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Dhaka",
+  }).format(new Date());
   const [goalPrompt, setGoalPrompt] = useState(p.goal_prompt || "");
   const [autoRemind, setAutoRemind] = useState(Boolean(p.auto_remind));
   const [briefingMode, setBriefingMode] = useState<"off" | "daily" | "weekly">(
@@ -208,6 +320,93 @@ export function Preferences({ s, t, done, reload }: Props) {
     .filter(Boolean);
   const allSubjects = !subjects.length && !extra.length;
   const { busy, run, feedback } = useAction();
+
+  function handleCvFile(e: ChangeEvent<HTMLInputElement>) {
+    setCvErr("");
+    setCvMsg("");
+    setCvWarnings([]);
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (
+      file.type !== "application/pdf" &&
+      !file.name.toLowerCase().endsWith(".pdf")
+    ) {
+      setCvErr(t("শুধু PDF সিভি আপলোড করা যাবে।", "Only PDF CVs are supported."));
+      return;
+    }
+    if (file.size > MAX_CV_BYTES) {
+      setCvErr(
+        t(
+          "পিডিএফ ফাইলের আকার ৪ এমবি-র বেশি হতে পারবে না।",
+          "PDF file must be 4 MiB or smaller.",
+        ),
+      );
+      return;
+    }
+    setCvBusy(true);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const raw = typeof reader.result === "string" ? reader.result : "";
+      const pdf_base64 = raw.replace(/^data:[^;]+;base64,/, "");
+      api<CvParseResult>("profile/parse-cv", "POST", { pdf_base64 }, 60000)
+        .then((res) => {
+          const sug = res.suggested || res.profile || res;
+          let filled = false;
+          if (sug.degree) {
+            setDegreeVal(sug.degree);
+            filled = true;
+          }
+          if (typeof sug.cgpa === "number") {
+            setCgpaVal(String(sug.cgpa));
+            filled = true;
+          }
+          if (typeof sug.experience === "number") {
+            setExpVal(String(sug.experience));
+            filled = true;
+          }
+          if (sug.location) {
+            setLocationVal(sug.location);
+            filled = true;
+          }
+          if (sug.skills?.length) {
+            setSkillsVal(sug.skills.join(", "));
+            filled = true;
+          }
+          if (sug.subjects?.length) {
+            set(sug.subjects.filter((g) => s.subjects.includes(g)));
+            setCustom(
+              sug.subjects.filter((g) => !s.subjects.includes(g)).join(", "),
+            );
+            filled = true;
+          }
+          if (res.warnings?.length) setCvWarnings(res.warnings);
+          if (filled) {
+            setCvMsg(
+              t(
+                "সিভি থেকে তথ্য পূরণ করা হয়েছে — যাচাই করে নিচে সেভ করুন।",
+                "Fields filled from your CV — review and click Save preferences below.",
+              ),
+            );
+          } else {
+            setCvErr(
+              t(
+                "এই পিডিএফ থেকে সিভির কোনো লেখা পড়া যায়নি (স্ক্যান করা ছবি-ভিত্তিক পিডিএফ হতে পারে)। অনুগ্রহ করে হাতে পূরণ করুন।",
+                "No selectable CV details could be extracted (this may be a scanned or image-only PDF). Please fill in the fields manually.",
+              ),
+            );
+          }
+        })
+        .catch((err) => setCvErr((err as Error).message))
+        .finally(() => setCvBusy(false));
+    };
+    reader.onerror = () => {
+      setCvBusy(false);
+      setCvErr(t("পিডিএফ পড়া যায়নি।", "Could not read the PDF file."));
+    };
+    reader.readAsDataURL(file);
+  }
+
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
@@ -215,18 +414,23 @@ export function Preferences({ s, t, done, reload }: Props) {
       subjects: [...new Set([...subjects, ...extra])],
       sector: form.get("sector"),
       grade: Number(form.get("grade")),
-      location: form.get("location"),
+      location: locationVal.trim(),
       keywords: String(form.get("keywords"))
         .split(",")
         .map((w) => w.trim())
         .filter(Boolean),
       alerts: form.has("alerts"),
-      degree: String(form.get("degree")).trim(),
-      cgpa: form.get("cgpa") ? Number(form.get("cgpa")) : null,
-      experience: form.get("experience")
-        ? Number(form.get("experience"))
-        : null,
+      degree: degreeVal.trim(),
+      cgpa: cgpaVal.trim() ? Number(cgpaVal) : null,
+      experience: expVal.trim() ? Number(expVal) : null,
       review_alerts: form.has("review_alerts"),
+      birth_date: birthDate.trim(),
+      age_quota: ageQuota,
+      skills: skillsVal
+        .split(/[,،，]/)
+        .map((w) => w.trim())
+        .filter(Boolean)
+        .slice(0, 30),
       goal_prompt: goalPrompt.trim(),
       auto_remind: canAutoRemind ? autoRemind : false,
       briefing_mode: canBriefing ? briefingMode : "off",
@@ -241,6 +445,39 @@ export function Preferences({ s, t, done, reload }: Props) {
   return (
     <form className="form" onSubmit={submit}>
       <h2 id="modal-heading">{t("আমার চাকরির পছন্দ", "My job preferences")}</h2>
+      <div className="cvbar">
+        <div className="line flush">
+          <div>
+            <strong>{t("সিভি থেকে স্বয়ংক্রিয় পূরণ (PDF)", "Auto-fill from CV (PDF)")}</strong>
+            <small>
+              {t(
+                "আপনার পিডিএফ শুধু মেমোরিতে বিশ্লেষণ করা হয়, কখনো সংরক্ষণ করা হয় না।",
+                "Your PDF is parsed in memory and never stored.",
+              )}
+            </small>
+          </div>
+          <label className="soft compact cvbtn">
+            <input
+              type="file"
+              className="sr-only"
+              accept="application/pdf"
+              disabled={cvBusy}
+              onChange={handleCvFile}
+            />
+            <Upload />
+            {cvBusy
+              ? t("পড়া হচ্ছে…", "Reading…")
+              : t("পিডিএফ দিন", "Upload PDF")}
+          </label>
+        </div>
+        {cvMsg && <small className="green">{cvMsg}</small>}
+        {cvWarnings.map((w, i) => (
+          <small key={i} className="caution">
+            {w}
+          </small>
+        ))}
+        {cvErr && <p role="alert">{cvErr}</p>}
+      </div>
       <p>
         {t(
           "সব বিষয় বাছলে তালিকার বাইরের চাকরিও দেখাবে। চাইলে একাধিক বিষয় বেছে নিন বা লিখুন।",
@@ -325,10 +562,21 @@ export function Preferences({ s, t, done, reload }: Props) {
         )}
       </small>
       <label>
+        {t("দক্ষতা / স্কিল (কমা দিয়ে আলাদা, ঐচ্ছিক)", "Skills (comma separated, optional)")}
+        <input
+          name="skills"
+          maxLength={400}
+          value={skillsVal}
+          onChange={(e) => setSkillsVal(e.target.value)}
+          placeholder="Python, React, SQL, Excel"
+        />
+      </label>
+      <label>
         {t("কর্মস্থল (ঐচ্ছিক)", "Location (optional)")}
         <input
           name="location"
-          defaultValue={p.location}
+          value={locationVal}
+          onChange={(e) => setLocationVal(e.target.value)}
           maxLength={80}
           placeholder="Dhaka"
         />
@@ -337,7 +585,8 @@ export function Preferences({ s, t, done, reload }: Props) {
         {t("ডিগ্রি বা মূল বিষয় (ঐচ্ছিক)", "Degree or major (optional)")}
         <input
           name="degree"
-          defaultValue={p.degree}
+          value={degreeVal}
+          onChange={(e) => setDegreeVal(e.target.value)}
           maxLength={100}
           placeholder={t("যেমন অর্থনীতি", "e.g. Economics")}
         />
@@ -352,7 +601,8 @@ export function Preferences({ s, t, done, reload }: Props) {
             max="4"
             name="cgpa"
             placeholder="3.50"
-            defaultValue={p.cgpa ?? ""}
+            value={cgpaVal}
+            onChange={(e) => setCgpaVal(e.target.value)}
           />
         </label>
         <label>
@@ -363,8 +613,47 @@ export function Preferences({ s, t, done, reload }: Props) {
             max="80"
             name="experience"
             placeholder="0"
-            defaultValue={p.experience ?? ""}
+            value={expVal}
+            onChange={(e) => setExpVal(e.target.value)}
           />
+        </label>
+      </div>
+      <div className="cols">
+        <label>
+          {t("জন্ম তারিখ (সরকারি বয়স হিসাব, ঐচ্ছিক)", "Date of birth (govt age check, optional)")}
+          <input
+            type="date"
+            name="birth_date"
+            min="1940-01-01"
+            max={dhakaToday}
+            value={birthDate}
+            onChange={(e) => setBirthDate(e.target.value)}
+          />
+        </label>
+        <label>
+          {t("বয়স কোটা", "Age quota")}
+          <select
+            name="age_quota"
+            value={ageQuota}
+            onChange={(e) =>
+              setAgeQuota(
+                e.target.value as
+                  | "general"
+                  | "freedom_fighter"
+                  | "disabled"
+                  | "departmental",
+              )
+            }
+          >
+            <option value="general">{t("সাধারণ", "General")}</option>
+            <option value="freedom_fighter">
+              {t("মুক্তিযোদ্ধা কোটা", "Freedom fighter")}
+            </option>
+            <option value="disabled">{t("প্রতিবন্ধী", "Disabled")}</option>
+            <option value="departmental">
+              {t("বিভাগীয় প্রার্থী", "Departmental")}
+            </option>
+          </select>
         </label>
       </div>
       <small>
@@ -564,6 +853,25 @@ export function ReminderForm({
         <Bell />
         {t("সেভ করুন", "Save reminder")}
       </button>
+      <div className="calrow">
+        <a
+          className="calbtn"
+          href={googleCalendarUrl(job)}
+          target="_blank"
+          rel="noreferrer"
+        >
+          <CalendarPlus />
+          {t("গুগল ক্যালেন্ডার", "Google Calendar")}
+        </a>
+        <button
+          type="button"
+          className="calbtn"
+          onClick={() => downloadIcs(job)}
+        >
+          <Download />
+          .ics
+        </button>
+      </div>
     </form>
   );
 }
@@ -573,9 +881,86 @@ export function Channels({ s, t, done, reload }: Props) {
     plan = s.plans.find((p) => p.id === u.plan)!;
   const { busy, run, feedback } = useAction();
   const [browser, permission] = useState(browserOn(u.id)),
+    [localPush, setLocalPush] = useState(false),
     [link, connect] = useState(""),
     [code, verify] = useState(false),
     [message, say] = useState("");
+  const pushConfigured = Boolean(s.config.push && s.config.vapid_public_key);
+  const pushAllowed = pushConfigured && plan.push !== false;
+  const pushSupported =
+    "serviceWorker" in navigator &&
+    "PushManager" in window &&
+    "Notification" in window;
+  useEffect(() => {
+    if (!pushSupported) return;
+    let alive = true;
+    navigator.serviceWorker
+      .getRegistration()
+      .then((reg) => reg?.pushManager?.getSubscription() ?? null)
+      .then((sub) => {
+        if (alive) setLocalPush(Boolean(sub));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [pushSupported]);
+  function togglePush(enable: boolean) {
+    void run(async () => {
+      if (enable) {
+        if (!pushSupported) {
+          throw Error(
+            t(
+              "এই ব্রাউজারটি ওয়েব পুশ সমর্থন করে না।",
+              "This browser does not support Web Push.",
+            ),
+          );
+        }
+        if ((await Notification.requestPermission()) !== "granted") {
+          throw Error(
+            t(
+              "ব্রাউজারে নোটিফিকেশনের অনুমতি দিন।",
+              "Allow notifications in this browser.",
+            ),
+          );
+        }
+        await navigator.serviceWorker.register("/sw.js");
+        const reg = await navigator.serviceWorker.ready;
+        const existing = await reg.pushManager.getSubscription();
+        const sub =
+          existing ||
+          (await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(
+              s.config.vapid_public_key!,
+            ),
+          }));
+        const json = sub.toJSON();
+        await api("push/subscribe", "POST", {
+          endpoint: sub.endpoint,
+          keys: json.keys || {},
+        });
+        setLocalPush(true);
+      } else {
+        let endpoint: string | undefined;
+        if ("serviceWorker" in navigator) {
+          const reg = await navigator.serviceWorker.getRegistration();
+          const sub = await reg?.pushManager?.getSubscription();
+          if (sub) {
+            endpoint = sub.endpoint;
+            await sub.unsubscribe().catch(() => {});
+          }
+        }
+        await api(
+          "push/subscribe" +
+            (endpoint ? "?endpoint=" + encodeURIComponent(endpoint) : ""),
+          "DELETE",
+        );
+        setLocalPush(false);
+      }
+      await reload();
+    });
+  }
   function toggle(channel: "email" | "telegram", enabled: boolean) {
     void run(async () => {
       const r = await api<{ verify?: boolean; connect?: string }>(
@@ -625,6 +1010,42 @@ export function Channels({ s, t, done, reload }: Props) {
         >
           {browser ? t("বন্ধ করুন", "Turn off") : t("চালু করুন", "Turn on")}
         </button>
+      </div>
+      <div className="line">
+        <div>
+          <span>
+            <BellRing /> {t("ওয়েব পুশ (ট্যাব বন্ধ থাকলেও)", "Closed-browser Web Push")}
+          </span>
+          {u.push_on && !!u.push_devices && (
+            <small className="green">
+              {t(
+                `${toBnDigits(u.push_devices)}টি ডিভাইস যুক্ত`,
+                `${u.push_devices} device(s) active`,
+              )}
+            </small>
+          )}
+          {!pushConfigured ? (
+            <small>
+              {t(
+                "সার্ভারে VAPID সেটআপ বাকি — খোলা ট্যাবে ব্রাউজার অ্যালার্ট চালু আছে।",
+                "Server VAPID not configured — open-tab browser alerts remain available.",
+              )}
+            </small>
+          ) : plan.push === false ? (
+            <small>{t("প্ল্যানে নেই", "Not in plan")}</small>
+          ) : null}
+        </div>
+        {pushConfigured && (
+          <button
+            type="button"
+            disabled={busy || (!pushAllowed && !localPush)}
+            onClick={() => togglePush(!localPush)}
+          >
+            {localPush
+              ? t("এই ডিভাইসে বন্ধ করুন", "Disable on this device")
+              : t("এই ডিভাইসে চালু করুন", "Enable on this device")}
+          </button>
+        )}
       </div>
       {(["email", "telegram"] as const).map((k) => {
         const on = k === "email" ? u.mail_on : u.tg_on,
@@ -1750,5 +2171,207 @@ export function ClipperSection({
         )}
       </div>
     </div>
+  );
+}
+
+export function ResetPasswordForm({
+  token,
+  t,
+  done,
+}: {
+  token: string;
+  t: Translate;
+  done: () => void;
+}) {
+  const [password, setPassword] = useState("");
+  const [confirmPw, setConfirmPw] = useState("");
+  const [mismatch, setMismatch] = useState("");
+  const { busy, run, feedback } = useAction();
+
+  function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setMismatch("");
+    if (password !== confirmPw) {
+      setMismatch(
+        t("দুটি পাসওয়ার্ড মেলেনি।", "Passwords do not match."),
+      );
+      return;
+    }
+    void run(async () => {
+      await api("auth/reset", "POST", { token, password });
+      done();
+    });
+  }
+
+  return (
+    <form className="form" onSubmit={submit}>
+      <img width="40" height="40" src="/brand.svg" alt="" />
+      <h2 id="modal-heading">
+        {t("নতুন পাসওয়ার্ড সেট করুন", "Set a new password")}
+      </h2>
+      <label>
+        {t("নতুন পাসওয়ার্ড", "New password")}
+        <input
+          required
+          type="password"
+          autoComplete="new-password"
+          minLength={10}
+          maxLength={128}
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder={t("অন্তত 10 অক্ষর", "At least 10 characters")}
+        />
+      </label>
+      <label>
+        {t("পাসওয়ার্ড নিশ্চিত করুন", "Confirm password")}
+        <input
+          required
+          type="password"
+          autoComplete="new-password"
+          minLength={10}
+          maxLength={128}
+          value={confirmPw}
+          onChange={(e) => setConfirmPw(e.target.value)}
+        />
+      </label>
+      {mismatch && <p role="alert">{mismatch}</p>}
+      {feedback}
+      <button className="primary" type="submit" disabled={busy}>
+        <Check />
+        {t("পাসওয়ার্ড আপডেট করুন", "Update password")}
+      </button>
+    </form>
+  );
+}
+
+export function CoverLetterSection({
+  jobId,
+  t,
+}: {
+  jobId: string;
+  t: Translate;
+}) {
+  const [lang, setLang] = useState<"en" | "bn">("en");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [draft, setDraft] = useState<{ subject: string; body: string } | null>(
+    null,
+  );
+  const [copied, setCopied] = useState(false);
+
+  async function generate() {
+    setBusy(true);
+    setErr("");
+    setCopied(false);
+    try {
+      const res = await api<CoverLetterResult>(
+        `jobs/${jobId}/cover-letter`,
+        "POST",
+        { lang, note: note.trim() },
+        60000,
+      );
+      setDraft({
+        subject: res.subject || "",
+        body: res.body || res.draft || res.text || "",
+      });
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 403) {
+        setErr(
+          t(
+            "কভার লেটার খসড়া Pro প্ল্যানের সুবিধা অথবা আজকের কোটা পূর্ণ হয়েছে।",
+            "Cover letter drafting requires the Pro plan or your daily limit has been reached.",
+          ),
+        );
+      } else {
+        setErr((e as Error).message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyDraft() {
+    if (!draft) return;
+    const full = [draft.subject, draft.body].filter(Boolean).join("\n\n");
+    try {
+      await navigator.clipboard.writeText(full);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2400);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  return (
+    <details className="disclosure">
+      <summary>
+        <span className="heading">
+          <FileText />
+          {t("কভার লেটার লিখুন", "Draft cover letter")}
+        </span>
+        <ChevronDown />
+      </summary>
+      <div className="form">
+        <div className="watchactions">
+          <button
+            type="button"
+            className={lang === "en" ? "soft compact" : "compact"}
+            aria-pressed={lang === "en"}
+            onClick={() => setLang("en")}
+          >
+            EN
+          </button>
+          <button
+            type="button"
+            className={lang === "bn" ? "soft compact" : "compact"}
+            aria-pressed={lang === "bn"}
+            onClick={() => setLang("bn")}
+          >
+            বাংলা
+          </button>
+        </div>
+        <input
+          maxLength={240}
+          aria-label={t("ঐচ্ছিক নোট", "Optional note")}
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder={t(
+            "ঐচ্ছিক ১ লাইনের নোট (যেমন: প্রজেক্ট অভিজ্ঞতা উল্লেখ করুন)",
+            "Optional 1-line note (e.g. highlight Python project experience)",
+          )}
+        />
+        <button
+          type="button"
+          className="soft"
+          disabled={busy}
+          onClick={() => void generate()}
+        >
+          <Sparkles />
+          {busy
+            ? t("খসড়া তৈরি হচ্ছে…", "Generating draft…")
+            : t("খসড়া তৈরি করুন", "Generate draft")}
+        </button>
+        {err && <p role="alert">{err}</p>}
+        {draft && (
+          <div className="excerptbox">
+            <div className="line flush">
+              <strong>
+                {draft.subject || t("আবেদনের খসড়া", "Cover letter draft")}
+              </strong>
+              <button
+                type="button"
+                className="compact"
+                onClick={() => void copyDraft()}
+              >
+                {copied ? <Check /> : <Copy />}
+                {copied ? t("কপি হয়েছে", "Copied") : t("কপি", "Copy")}
+              </button>
+            </div>
+            <blockquote>{draft.body}</blockquote>
+          </div>
+        )}
+      </div>
+    </details>
   );
 }

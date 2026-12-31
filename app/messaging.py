@@ -12,6 +12,8 @@ from email.message import EmailMessage
 from urllib.parse import urlsplit
 
 import httpx
+import pywebpush
+import requests
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
@@ -21,6 +23,7 @@ from .db import (
     Job,
     Notice,
     Plan,
+    PushSubscription,
     Reminder,
     Saved,
     Session,
@@ -53,6 +56,11 @@ def configured():
         "email": bool(os.getenv("SMTP_HOST") and os.getenv("SMTP_FROM")),
         "telegram": bool(
             os.getenv("TELEGRAM_BOT_TOKEN") and os.getenv("TELEGRAM_BOT_NAME")
+        ),
+        "push": bool(
+            os.getenv("VAPID_PUBLIC_KEY")
+            and os.getenv("VAPID_PRIVATE_KEY")
+            and os.getenv("VAPID_SUBJECT")
         ),
     }
 
@@ -488,6 +496,8 @@ def telegram_updates(offset):
 def allowed(user, plan, channel):
     if channel == "email":
         return plan.email and user.verified and user.mail_on
+    if channel == "push":
+        return bool(plan.push and user.push_on)
     return plan.telegram and user.tg_on and bool(user.tg_chat)
 
 
@@ -509,6 +519,21 @@ def notify(db, user, key, kind, title, body, job=None, external=True):
         for channel, ready in configured().items():
             if ready and allowed(user, plan, channel):
                 db.add(Delivery(notice_id=n.id, channel=channel))
+
+
+class _SafePushSession(requests.Session):
+    """Hardened requests.Session for pywebpush: no proxy env, no redirects, public HTTPS only."""
+
+    def __init__(self):
+        super().__init__()
+        self.trust_env = False
+
+    def request(self, method, url, *args, **kwargs):
+        from . import net_guard
+
+        net_guard.validate_public_url(url)
+        kwargs["allow_redirects"] = False
+        return super().request(method, url, *args, **kwargs)
 
 
 def deliver(limit=25):
@@ -538,6 +563,22 @@ def deliver(limit=25):
             if not u.active or not allowed(u, db.get(Plan, effective(u)), row.channel):
                 row.status = "cancelled"
                 continue
+            push_subs = []
+            if row.channel == "push":
+                push_subs = [
+                    {
+                        "id": s.id,
+                        "endpoint": s.endpoint,
+                        "p256dh": s.p256dh,
+                        "auth": s.auth,
+                    }
+                    for s in db.scalars(
+                        select(PushSubscription).where(PushSubscription.user_id == u.id)
+                    )
+                ]
+                if not push_subs:
+                    row.status = "cancelled"
+                    continue
             target = u.email if row.channel == "email" else u.tg_chat
             subject = "JobWatch BD · " + " ".join(n.title.split())
             base_url = (
@@ -545,12 +586,63 @@ def deliver(limit=25):
                 or os.getenv("RENDER_EXTERNAL_URL")
                 or "http://127.0.0.1:8765"
             ).rstrip("/")
+            body_short = n.body[:220]
             text = n.body + "\n" + base_url + "/#inbox"
-            channel, row_id, job_id, kind = row.channel, row.id, n.job_id, n.kind
+            channel, row_id, job_id, kind, uid = (
+                row.channel,
+                row.id,
+                n.job_id,
+                n.kind,
+                u.id,
+            )
             row.next_try = now() + 90
+        dead_sub_ids = []
         try:
             if channel == "email":
                 mail(target, subject, text)
+                result = "accepted"
+            elif channel == "push":
+                from . import net_guard
+
+                push_payload = json.dumps(
+                    {"title": subject, "body": body_short, "url": "/#inbox"}
+                )
+                sent_any = False
+                with _SafePushSession() as push_session:
+                    for sub in push_subs:
+                        try:
+                            net_guard.validate_public_url(sub["endpoint"])
+                            pywebpush.webpush(
+                                subscription_info={
+                                    "endpoint": sub["endpoint"],
+                                    "keys": {
+                                        "p256dh": sub["p256dh"],
+                                        "auth": sub["auth"],
+                                    },
+                                },
+                                data=push_payload,
+                                vapid_private_key=os.environ["VAPID_PRIVATE_KEY"],
+                                vapid_claims={"sub": os.environ["VAPID_SUBJECT"]},
+                                timeout=10,
+                                requests_session=push_session,
+                            )
+                            sent_any = True
+                        except net_guard.UnsafeURL:
+                            dead_sub_ids.append(sub["id"])
+                        except pywebpush.WebPushException as exc:
+                            status = getattr(
+                                getattr(exc, "response", None), "status_code", None
+                            )
+                            if status in (404, 410):
+                                dead_sub_ids.append(sub["id"])
+                        except Exception as exc:  # noqa: BLE001 - continue remaining subscriptions
+                            log.warning("Web push attempt failed: %s", type(exc).__name__)
+                if sent_any:
+                    result = "accepted"
+                elif dead_sub_ids and len(dead_sub_ids) == len(push_subs):
+                    result = "cancelled"
+                else:
+                    result = "pending"
             else:
                 payload = {
                     "chat_id": target,
@@ -559,10 +651,28 @@ def deliver(limit=25):
                 if job_id and kind in ("match", "reminder"):
                     payload["reply_markup"] = _inline_keyboard(job_id)
                 bot("sendMessage", payload)
-            result = "accepted"
+                result = "accepted"
         except Exception:  # noqa: BLE001 - provider failures retry with a bound and no sensitive logging
             result = "pending"
         with Session.begin() as db:
+            if dead_sub_ids:
+                db.execute(
+                    delete(PushSubscription).where(
+                        PushSubscription.id.in_(dead_sub_ids)
+                    )
+                )
+                remaining = (
+                    db.scalar(
+                        select(func.count(PushSubscription.id)).where(
+                            PushSubscription.user_id == uid
+                        )
+                    )
+                    or 0
+                )
+                if remaining == 0:
+                    usr = db.get(User, uid)
+                    if usr:
+                        usr.push_on = False
             row = db.get(Delivery, row_id)
             row.attempts += 1
             row.next_try = now() + min(3600, 30 * 2**row.attempts)

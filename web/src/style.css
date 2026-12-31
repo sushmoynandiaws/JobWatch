@@ -1431,3 +1431,61 @@ dialog::backdrop {
   flex-direction: column;
   gap: 8px;
 }
+.cvbar {
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cvbar .line {
+  flex-wrap: wrap;
+}
+.cvbtn {
+  position: relative;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  flex: none;
+  border-radius: 10px;
+}
+.cvbtn:focus-within {
+  outline: 3px solid #208267;
+  outline-offset: 2px;
+}
+.calrow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.calbtn {
+  flex: 1 1 130px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 12px;
+  font-size: 12.5px;
+  font-weight: 540;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--canvas);
+  color: var(--ink);
+}
+.calbtn:hover {
+  background: var(--wash);
+  color: var(--green);
+  border-color: transparent;
+}
+.calbtn svg {
+  width: 15px;
+  height: 15px;
+}
+.skillgap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

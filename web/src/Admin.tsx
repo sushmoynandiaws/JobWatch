@@ -65,6 +65,7 @@ function normalizePlan(plan: Plan): Plan {
     id: plan.id,
     email: Boolean(plan.email),
     telegram: Boolean(plan.telegram),
+    push: plan.push ?? true,
     reminder_limit: plan.reminder_limit ?? 0,
     agent_runs_per_day: plan.agent_runs_per_day ?? 0,
     ai_watches_limit: plan.ai_watches_limit ?? 0,
@@ -224,6 +225,14 @@ function PlanForm({
       <label className="check">
         <input
           type="checkbox"
+          checked={Boolean(p.push)}
+          onChange={(e) => set({ ...p, push: e.target.checked })}
+        />
+        {t("ওয়েব পুশ অ্যালার্ট", "Web Push alerts")}
+      </label>
+      <label className="check">
+        <input
+          type="checkbox"
           checked={p.auto_reminders}
           onChange={(e) => set({ ...p, auto_reminders: e.target.checked })}
         />
@@ -244,6 +253,7 @@ function PlanForm({
             reminder_limit: p.reminder_limit,
             email: p.email,
             telegram: p.telegram,
+            push: Boolean(p.push),
             agent_runs_per_day: p.agent_runs_per_day,
             ai_watches_limit: p.ai_watches_limit,
             social_captures_per_day: p.social_captures_per_day,

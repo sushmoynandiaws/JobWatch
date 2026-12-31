@@ -1,7 +1,9 @@
+import calendar
 import re
+from datetime import date
 from functools import lru_cache
 
-from .sources import normalize
+from .sources import normalize, today
 
 # Personal interests, not proof of eligibility. Free-text terms work outside this list.
 GROUPS = {
@@ -193,8 +195,190 @@ def subject_text(quote, method):
     return normalize(re.sub(r"\b(?:it|It)\b", "", quote))
 
 
+COMMON_SKILLS = (
+    "Python",
+    "Django",
+    "FastAPI",
+    "JavaScript",
+    "TypeScript",
+    "React",
+    "Next.js",
+    "Node.js",
+    "Java",
+    "Spring",
+    "C#",
+    ".NET",
+    "PHP",
+    "Laravel",
+    "Go",
+    "Rust",
+    "Flutter",
+    "Android",
+    "iOS",
+    "SQL",
+    "PostgreSQL",
+    "MySQL",
+    "MongoDB",
+    "Docker",
+    "Kubernetes",
+    "AWS",
+    "Linux",
+    "Git",
+    "Machine Learning",
+    "Data Analysis",
+    "Power BI",
+    "Tableau",
+    "Excel",
+    "Tally",
+    "QuickBooks",
+    "SAP",
+    "AutoCAD",
+    "SolidWorks",
+    "Photoshop",
+    "Illustrator",
+    "Figma",
+    "SEO",
+    "Digital Marketing",
+    "SPSS",
+    "STATA",
+    "DevOps",
+    "Cyber Security",
+)
+
+_AGE_RANGE_RE = re.compile(
+    r"(?<!\d)(\d{1,2})\s*(?:[-–—]|to|থেকে)\s*(\d{1,2})(?:\s*(?:years?|yrs?|বছর|বৎসর))?(?!\d)",
+    re.IGNORECASE,
+)
+_AGE_MAX_RE = re.compile(
+    r"(?:maximum(?:\s+age)?|max(?:\s+age)?|up\s*to|not\s+(?:exceeding|more\s+than|over)|"
+    r"অনূর্ধ্ব|সর্বোচ্চ|অনধিক)\s*[:\-–]?\s*(\d{1,2})\s*(?:years?|yrs?|বছর|বৎসর)?",
+    re.IGNORECASE,
+)
+_CUTOFF_PRIMARY_RE = re.compile(
+    r"(?:(?:as\s+on|as\s+of|on)\s+([^\n.;,]{4,40})|([^\n.;,]{4,35})\s+তারিখে)",
+    re.IGNORECASE,
+)
+_CUTOFF_FALLBACK_RE = re.compile(r"\bby\s+([^\n.;,]{4,40})", re.IGNORECASE)
+
+
+def _add_years(d: date, years: int) -> date:
+    target_year = max(1, min(9999, d.year + years))
+    max_day = calendar.monthrange(target_year, d.month)[1]
+    return date(target_year, d.month, min(d.day, max_day))
+
+
+def _evaluate_govt_age(raw_text: str, birth_date_str: str, age_quota: str):
+    """Parse explicit BD govt age limit + cutoff date and evaluate applicant eligibility."""
+    try:
+        bdate = date.fromisoformat(birth_date_str.strip())
+    except (AttributeError, ValueError):
+        return None
+    if bdate.year < 1900 or bdate.year > 2100:
+        return None
+    norm = normalize(raw_text)
+    min_age: int | None = None
+    max_age: int | None = None
+
+    for m in _AGE_RANGE_RE.finditer(norm):
+        lo, hi = int(m[1]), int(m[2])
+        if 16 <= lo <= 25 and 25 <= hi <= 45 and lo < hi:
+            # Skip grade ranges like "grade 9-20" or pay scales
+            prefix = norm[max(0, m.start() - 18) : m.start()]
+            if re.search(r"(?:grade|গ্রেড|bdt|tk|টাকা|salary|বেতন)\s*$", prefix):
+                continue
+            min_age, max_age = lo, hi
+            break
+
+    if max_age is None:
+        m = _AGE_MAX_RE.search(norm)
+        if m and 25 <= int(m[1]) <= 45:
+            max_age = int(m[1])
+
+    if max_age is None:
+        return None
+
+    if age_quota in ("freedom_fighter", "disabled") and max_age == 30:
+        max_age = 32
+
+    from . import dynamic_sources
+
+    cutoff_iso: str | None = None
+    has_cutoff = False
+    for rx in (_CUTOFF_PRIMARY_RE, _CUTOFF_FALLBACK_RE):
+        for cm in rx.finditer(raw_text):
+            seg = cm.group(1) or (cm.group(2) if cm.lastindex and cm.lastindex >= 2 else "") or ""
+            parsed_day, _ = dynamic_sources.extract_date_any(seg)
+            if parsed_day:
+                cutoff_iso = parsed_day
+                has_cutoff = True
+                break
+        if has_cutoff:
+            break
+    if not cutoff_iso:
+        cutoff_iso = today()
+    cutoff = date.fromisoformat(cutoff_iso)
+    if cutoff < bdate:
+        return None
+
+    years = cutoff.year - bdate.year
+    months = cutoff.month - bdate.month
+    if cutoff.day < bdate.day:
+        months -= 1
+    if months < 0:
+        years -= 1
+        months += 12
+
+    eff_min = min_age if min_age is not None else 18
+    over_max = cutoff > _add_years(bdate, max_age)
+    under_min = cutoff < _add_years(bdate, eff_min)
+
+    if age_quota == "departmental" and over_max and not under_min and years <= 40:
+        eligible: bool | None = None
+    else:
+        eligible = not over_max and not under_min
+    near_limit = (
+        eligible is True
+        and not has_cutoff
+        and (max_age * 12 - (years * 12 + months)) <= 6
+    )
+
+    return {
+        "status": {
+            "eligible": eligible,
+            "age_years": max(0, years),
+            "age_months": max(0, months),
+            "min_age": eff_min,
+            "max_age": max_age,
+            "under_min": under_min,
+            "cutoff": cutoff_iso,
+        },
+        "near_limit": near_limit,
+    }
+
+
+def _skill_overlap(raw_text: str, user_skills: list[str]) -> tuple[int, list[str]]:
+    if not user_skills:
+        return 0, []
+    norm_text = normalize(raw_text)
+    user_norm = {normalize(s) for s in user_skills if str(s).strip()}
+    matched_user = sum(1 for s in user_norm if contains(norm_text, s))
+    missing = [
+        skill
+        for skill in COMMON_SKILLS
+        if contains(norm_text, skill) and normalize(skill) not in user_norm
+    ][:6]
+    return matched_user, missing
+
+
 def assess(job, p):
-    miss = {"reasons": [], "review": [], "blocked": []}
+    miss = {
+        "reasons": [],
+        "review": [],
+        "blocked": [],
+        "score": 0,
+        "missing_skills": [],
+        "age_status": None,
+    }
     if not p or p["sector"] not in ("all", job.sector):
         return miss
     analysis = getattr(job, "analysis", None)
@@ -202,6 +386,16 @@ def assess(job, p):
     quote = evidence.get("quote", "") if evidence.get("status") == "evidence" else ""
     hits, review, blocked = [], [], []
     used_document = False
+    grade_matched = False
+    location_matched = False
+    subject_explicit = False
+    subject_semantic = False
+    keywords_matched = False
+    degree_matched = False
+    cgpa_matched = False
+    exp_matched = False
+    age_status = None
+    age_matched = False
     if job.sector == "govt" and p["grade"]:
         grade = job.grade or (evidence.get("grade") if quote else None)
         if grade and grade != p["grade"] and not evidence.get("conflict"):
@@ -210,6 +404,7 @@ def assess(job, p):
             review.append("grade")
         else:
             hits.append(f"Grade {grade}")
+            grade_matched = True
             used_document = not job.grade
     location = normalize(p["location"])
     if location:
@@ -231,6 +426,7 @@ def assess(job, p):
             return miss
         else:
             hits.append(job.location)
+            location_matched = True
     text = normalize(f"{job.title} {job.info}")
     # Section headings on the public detail pages are not academic disciplines.
     if evidence.get("method") == "HTML":
@@ -249,16 +445,19 @@ def assess(job, p):
         topics = analysis.topics if analysis else []
         if not topics or len(topics) < 2:
             return miss
-        (g, score), (_, next_score) = topics
+        (g, topic_score), (_, next_score) = topics
         if (
             g not in p["subjects"]
-            or score < 0.90
-            or score - next_score < 0.03
+            or topic_score < 0.90
+            or topic_score - next_score < 0.03
             or (g == "CSE / IT" and ("মুদ্রাক্ষরিক" in text or "কম্পিউটার অপারেটর" in text))
         ):
             return miss
         hits.append("AI · " + g)
         review.append("semantic")
+        subject_semantic = True
+    elif groups:
+        subject_explicit = True
     hits.extend(groups)
     if quote and any(not subject_match(text, g) for g in groups):
         used_document = True
@@ -269,6 +468,7 @@ def assess(job, p):
         if not words:
             return miss
         hits.extend(words)
+        keywords_matched = True
         if quote and any(
             not degree_match(text + " " + normalize(job.org), w) for w in words
         ):
@@ -276,6 +476,7 @@ def assess(job, p):
     if p.get("degree"):
         if degree_match(normalize(job.info) + " " + education, p["degree"]):
             hits.append(p["degree"])
+            degree_matched = True
             if quote and not degree_match(normalize(job.info), p["degree"]):
                 used_document = True
         else:
@@ -298,6 +499,7 @@ def assess(job, p):
             ).append("cgpa")
         else:
             hits.append("CGPA ≥ " + needed[1])
+            cgpa_matched = True
     if p.get("experience") is not None:
         needed = re.search(r"\b(\d{1,2}) years? experience\b", normalize(job.info))
         from_doc = experience_years(source)
@@ -315,12 +517,33 @@ def assess(job, p):
                 blocked.append("experience")
             else:
                 hits.append(f"{years}y+")
+                exp_matched = True
         elif not needed:
             review.append("experience")
         elif p["experience"] < int(needed[1]):
             blocked.append("experience")
         else:
             hits.append(needed[1] + "y+")
+            exp_matched = True
+    if job.sector == "govt" and p.get("birth_date"):
+        age_eval = _evaluate_govt_age(
+            f"{job.info or ''} {quote}",
+            p["birth_date"],
+            p.get("age_quota") or "general",
+        )
+        if age_eval is not None:
+            age_status = age_eval["status"]
+            if age_status["eligible"] is False:
+                blocked.append("age")
+            elif age_status["eligible"] is None:
+                review.append("age")
+            else:
+                hits.append(
+                    f"Age {age_status['age_years']}y {age_status['age_months']}m ≤ {age_status['max_age']}y"
+                )
+                age_matched = True
+                if age_eval["near_limit"]:
+                    review.append("age")
     if evidence.get("conflict") and "grade" not in review:
         review.append("grade")
     if evidence.get("multiple_roles"):
@@ -336,10 +559,50 @@ def assess(job, p):
             if method == "HTML" or not evidence.get("page")
             else f"{method} · p.{evidence['page']}"
         )
+
+    matched_skills, missing_skills = _skill_overlap(
+        f"{job.title or ''} {job.info or ''} {quote}", p.get("skills") or []
+    )
+    final_reasons = list(dict.fromkeys(hits)) or [job.sector]
+    if blocked or not final_reasons:
+        score = 0
+    else:
+        raw_score = 40
+        if grade_matched:
+            raw_score += 12
+        if location_matched:
+            raw_score += 10
+        if subject_explicit:
+            raw_score += 16
+        elif subject_semantic:
+            raw_score += 8
+        if keywords_matched:
+            raw_score += 12
+        if degree_matched:
+            raw_score += 10
+        if cgpa_matched:
+            raw_score += 8
+        if exp_matched:
+            raw_score += 8
+        if age_matched:
+            raw_score += 8
+        if matched_skills:
+            total_job_skills = matched_skills + len(missing_skills)
+            raw_score += (
+                min(14, round(14 * matched_skills / total_job_skills))
+                if total_job_skills
+                else min(14, matched_skills * 5)
+            )
+        raw_score -= 7 * len(review)
+        score = max(15, min(100, int(raw_score)))
+
     return {
-        "reasons": list(dict.fromkeys(hits)) or [job.sector],
+        "reasons": final_reasons,
         "review": review,
         "blocked": blocked,
+        "score": score,
+        "missing_skills": missing_skills,
+        "age_status": age_status,
     }
 
 

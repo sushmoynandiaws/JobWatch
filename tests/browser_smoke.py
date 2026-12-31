@@ -44,6 +44,8 @@ with sqlite3.connect(temp) as link:
         "agent_watches",
         "user_briefings",
         "capture_events",
+        "push_subscriptions",
+        "employer_submissions",
         "tokens",
         "audit",
         "users",

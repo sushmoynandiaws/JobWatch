@@ -1,0 +1,68 @@
+# JobWatch BD · Multi-account architecture
+
+## Current boundary
+
+A browser uses the React build served from the same origin as FastAPI. Registration creates an active Free account. Sessions use expiring opaque HTTP-only cookies. The server stores token digests and Argon2 password hashes. Only the trusted host command grants admin access. Every account action reads the signed-in identity from the session. An admin route checks the role on the server.
+
+| Shared scope | Private scope | Admin scope |
+|---|---|---|
+| Public listings (`scope = "public"` from built-in feeds, admin dynamic sources, AI Web Scout, and approved community submissions), source status, shared `search_cache`, and plan definitions | User profile, application pipeline (`saved` status & notes), personal social captures (`scope = "personal"`, `owner_id`), AI watches & run history, manual & auto reminders, briefings, notices, and delivery preferences | Membership, plan limits & entitlements, dynamic source CRUD & dry-run testing, community submission moderation, scout observability, scan controls, and audit log |
+
+Each account is one personal workspace. Every `Job` query enforces `(Job.scope == "public") | (Job.owner_id == user.id)` so private social captures are strictly isolated per owner. A future team model would introduce an organization and membership table with explicit workspace keys. This MVP does not pool user permissions by email domain.
+
+## Collection and matching
+
+One scheduler reads 57 built-in feeds across ten sites plus any enabled Admin-managed dynamic sources (`rss`, `sitemap`, `ai_page`, `search_query`). The default interval is 30 minutes after the previous run; custom sources also honor per-source `interval_min`. BDJobs Live supplies 48 collections, including government, subject, nursing, trades, office support, retail, remote, internship and contractual listings. Other built-in readers cover The Business Standard, BD Govt Job, one BITAC Teletalk notice, the University of Dhaka, icddr,b, Eastern University, Presidency University, ActionAid Bangladesh and UNICEF Bangladesh. Built-in feeds can be paused or resumed by an administrator without deletion. The scheduler spaces requests to BDJobs Live and stops its remaining requests on a 403 or 429. Source errors retain previous records until expiry. A record represents a listing that can contain several openings.
+
+### SSRF Net Guard (`app/net_guard.py`)
+
+Every dynamic source fetch, Agentic Web Scout page download, and user-supplied capture URL passes through `net_guard.validate_public_url` and `net_guard.safe_fetch`:
+- HTTPS only, default port `443` only, and no embedded credentials.
+- DNS resolution via `socket.getaddrinfo` checks every resolved IP and rejects loopback (`127.0.0.0/8`, `::1`), RFC1918 private, link-local / cloud metadata (`169.254.169.254`), multicast, reserved, and unspecified addresses.
+- HTTP redirects are never followed blindly (`follow_redirects=False`); every `3xx` `Location` hop is re-validated through `validate_public_url` (max 3 hops).
+- Strict Content-Type allowlists and streaming byte caps prevent oversized or non-document payloads.
+
+### Dynamic Sources, Agentic Web Scout & Social Capture
+
+- **Admin Dynamic Sources (`app/dynamic_sources.py`):** Supports RSS 2.0 / Atom (rejecting DTD/entity declarations), XML Sitemaps (regex-filtered, capped at 15 items), AI-parsed career pages (`gateway.chat_json` with strict verbatim title/deadline/URL grounding plus deterministic HTML card fallback), and Admin-defined `search_query` feeds. Admins can dry-run any configuration via `POST /api/admin/sources/test` before saving.
+- **Open-Web Agentic Discovery — "AI Job Scout" (`app/search_providers.py`, `app/agent_scout.py`):** Pro users define natural-language `AgentWatch` goals. A bounded 5-node LangGraph workflow (`plan_queries -> execute_search -> filter_and_rank -> fetch_and_extract -> verify_and_persist`) queries a pluggable Search API (`serper`, `tavily`, `brave`, or `google_cse`) through a shared `SearchCache` (6-hour TTL) and a hard global daily budget (`SEARCH_DAILY_BUDGET`). Only anonymized career intent enters search or LLM payloads — never user name, email, credentials, Telegram chat ID, or personal notes. Verified public discoveries are stored with `scope = "public"`, `origin_kind = "agent_search"`, creating a shared discovery flywheel. Login-walled social links are never bypassed; only verifiable public search snippets with a role and future deadline may be stored as `trust = "unverified"`.
+- **Compliant Hybrid Facebook & Social Capture (`app/social_capture.py`):** Users paste post text, supply a public URL, upload a PNG/JPEG/WEBP screenshot (<= 6 MiB, read via local Bangla+English Tesseract OCR), or forward posts/photos directly to the linked Telegram bot. Captures are saved exclusively to `scope = "personal"`, `owner_id = user.id` (never visible to other accounts). Missing deadlines receive a clearly flagged 14-day review date (`trust = "unverified"`, warning `no_deadline`) rather than an invented official date. Users may opt in to submit a public circular to `social_submissions`; only explicit Admin approval promotes a PII-free copy (`scope = "public"`, `origin_kind = "community"`, `source = "Community Verified"`).
+
+### Public processing
+
+1. Readers normalize dates, deduplicate by job identity and compare employer, position, location and deadline. A reviewed BITAC Teletalk mapping takes precedence over the secondary copy. The HTML source supplies the posting and deadline. Jobs without a parseable deadline are skipped.
+2. Each new or renamed title is embedded locally with multilingual E5 through ONNX Runtime. The two nearest subject groups are cached in the shared analysis table. The current heuristic requires similarity at least 0.90 and a margin of 0.03 for a suggestion. These values are uncalibrated. A suggestion alone needs review.
+3. A separate document worker checks every open listing across the ten sources. It groups shared detail URLs and reuses document bytes. It considers up to 12 approved attachments per listing in PDF-first order until the first role-specific evidence is found. Downloads require a known HTTPS host and path, have a 12 MiB limit and disallow redirects. PDFium reads the first 12 pages. Unreadable pages and image attachments use Bengali and English Tesseract OCR in a separate process. The digest cache under data/ocr avoids repeated OCR. Links are normally rechecked daily. Failed downloads are retried on a later scan. When no supported attachment exists, the worker reads vacancy-specific HTML where present.
+4. LangGraph isolates the relevant position, queries a configured gateway when possible and validates evidence. BITAC follows one reviewed serial number. DU uses academic position headings. Other readers use title checks, numbered Bangla rows or a single employer card. Ambiguous positions, conflicting grades and page OCR scores below 65 are flagged. Page confidence can miss errors in individual words and numbers. A position may match through its title and verified listing fields even if its attachment needs review.
+5. The default loopback gateway uses a CPU-only Qwen model through llama.cpp. The prompt includes up to 700 characters of a public excerpt. The result must be a contiguous source quote containing a degree or academic result term. The full role excerpt remains available for keyword and profile checks. Optional hosted providers receive at most three selected public page extracts and a position title. Their JSON answers must satisfy the schema and source checks. A blocked request ends hosted submissions in that batch. The source extractor continues. No profile, contact address or account data enters model prompts.
+
+### Per-account processing
+
+An empty subject list includes every field by default, including uncategorized roles. The 19 preset topics and custom subjects are alternatives. Custom subjects use literal matching and a bilingual dictionary of common terms. A recognized occupation can match the associated subject interest. The separate degree check uses the stated qualifications. Generic section headings such as Education do not count as a field of study.
+
+Profiles stay in the app. Sector, government grade, location, subject groups, free-text keywords, degree or major, CGPA and experience are compared with the listing and available excerpts. The four-point CGPA and years parsers recognize common explicit patterns. A clear failure of a parsed minimum suppresses the match. Missing requirements, possible exceptions, specialist experience and OCR-dependent matches require review. Users can opt in to those alerts. The UI shows source links and excerpts for independent verification. It does not determine full legal eligibility or evaluate every school result, equivalence, age rule or quota.
+
+One user and job notification key prevents repeated alerts. Initial backfill is in-app. Scheduled scans match the listing fields and local title index. A second matching pass runs after each batch of about 25 detail records and at completion. This picks up qualifications that appear only inside a circular. Reminder and delivery loops run independently. ActionAid issues rotating detail links, so its identity uses employer, title, location and closing date. A revised date there can appear as a new vacancy.
+
+Coverage depends on the pages each publisher exposes. Listings behind login, older pages outside the readers, missing dates, early closures, source layout changes, unrecognized roles and OCR errors can cause gaps. More publishers require additional readers and evidence tests.
+
+## Reminder, Proactive Companion and notification path
+
+1. An authenticated user creates a deadline-relative reminder or a fixed time (`origin = "manual"`). Timestamps are UTC epoch seconds and the interface uses Asia/Dhaka. A unique owner, job and due time prevents repeat scheduling.
+2. **Proactive AI Companion (`app/companion.py`):** Saved listings carry an application pipeline status (`saved`, `preparing`, `applied`, `interview`, `dismissed`) and optional note via `PUT /api/saved/{job_id}`. For Pro accounts with `auto_remind` enabled, saving or strongly matching a listing automatically schedules up to 3 Dhaka-time nudges (`origin = "auto"`, `nudge_stage` in `3d` at 09:00, `1d` at 09:00, `0d` at 08:30). Transitioning to `applied` or `dismissed` immediately cancels pending `origin = "auto"` reminders while preserving explicit `origin = "manual"` reminders.
+3. **Smart Briefings:** A background `"briefings"` worker checks Pro accounts configured for `daily` or `weekly` briefings at their chosen Asia/Dhaka hour and sends a concise bilingual summary (urgent 72-hour saved deadlines, recent matches/AI Scout finds, deadline revisions). `user_briefings` enforces at-most-once delivery per `(user_id, period_key)`.
+4. **Interactive Telegram Companion (`app/messaging.py`):** Outbound match and reminder messages include inline buttons (`Applied`, `Snooze 1d`, `Skip`) handled via `callback_query`. Linked users can also send `/watch <goal>`, `/brief`, `/status`, screenshots (photo), or forwarded hiring posts (>= 40 chars) in private chat.
+5. The scheduler checks pending reminders every three seconds. An active due reminder and its inbox row plus delivery attempts commit together. Past deadlines are marked expired. On restart, still-valid overdue work is picked up.
+6. When an identified posting changes its deadline, relative reminders (including `3d`/`1d`/`0d` auto-nudges) are recalculated, impossible reminders are cancelled and watchers receive a change notice (scoped strictly to the owner for personal captures). A fixed time is retained if still valid.
+7. The web client polls every seven seconds. The service worker displays browser alerts for enabled tabs. SMTP and Telegram have a separate outbox. The dispatcher rechecks active membership, plan permissions and destination opt-in before attempting delivery.
+8. The administrator can change plan limits (`reminder_limit`, `email`, `telegram`, `agent_runs_per_day`, `ai_watches_limit`, `social_captures_per_day`, `auto_reminders`, `briefings`) independently of checkout. Pro access with an expiry falls back to Free on the next permission check. No payment requests are generated.
+
+## Schema Migration (`app/db.py`)
+
+`db.init()` runs an idempotent `migrate()` routine using SQLAlchemy `inspect(engine)` to safely add new columns (`ALTER TABLE ... ADD COLUMN`) and indexes to existing SQLite or PostgreSQL databases before `Base.metadata.create_all(engine)` creates new tables, preserving existing accounts, listings, reminders, and audit records without data loss.
+
+## Before a public subscription launch
+
+The tested target is local SQLite with one application process. PostgreSQL uses the optional DATABASE_URL setting with a postgresql+psycopg URI. A new database starts empty. Migrating local records and production database changes need explicit migrations and backups. PostgreSQL deployment has not been tested in this workspace.
+
+For a public host, use HTTPS with PUBLIC_URL set to the public origin, preserve the host header and restrict direct backend access. Provision the dedicated SMTP and bot credentials, verify real delivery, monitor source failures, review each publisher's use terms, and implement account recovery, privacy retention and abuse controls. Keep owner provisioning on a trusted host. Use shared rate limits, separate scheduler and dispatcher leases, incremental paginated feeds and indexed matching before horizontal scaling. Add payment processing, reconciliation and billing audit only when pricing and the payment provider have been chosen.

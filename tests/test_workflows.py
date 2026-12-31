@@ -1,0 +1,879 @@
+"""Run against a separate database, with a loopback SMTP mailbox and a fake bot."""
+
+import json
+import os
+import socket
+import sqlite3
+import tempfile
+import threading
+from email.parser import BytesParser
+from email.policy import default
+from pathlib import Path
+
+import httpx
+import pytest
+from aiosmtpd.controller import Controller
+from fastapi.testclient import TestClient
+
+tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+os.environ["DATABASE_URL"] = "sqlite:///" + str(Path(tmp.name) / "isolated.db")
+os.environ["WORKERS"] = "0"
+os.environ["PUBLIC_URL"] = "http://127.0.0.1:8765"
+from bs4 import BeautifulSoup
+
+from app import attachments, circular, db, enrichment, main, messaging, worker
+from app.matching import assess, reasons
+from app.sources import date_from_bn, record
+
+HOST = os.environ["PUBLIC_URL"]
+HEADER = {"x-jobwatch": "1"}
+
+
+@pytest.fixture(autouse=True)
+def clean(monkeypatch):
+    assert tmp.name in str(db.engine.url)
+    db.Base.metadata.drop_all(db.engine)
+    db.init()
+    main.limiter.clear()
+    for k in [
+        "SMTP_HOST",
+        "SMTP_USER",
+        "SMTP_PASSWORD",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_BOT_NAME",
+    ]:
+        monkeypatch.delenv(k, raising=False)
+
+
+def client():
+    return TestClient(main.app, base_url=HOST, headers=HEADER)
+
+
+def signup(c, email):
+    r = c.post(
+        "/api/auth/signup",
+        json={"name": "Test", "email": email, "password": "test-only-passphrase"},
+    )
+    assert r.status_code == 200, r.text
+    return c.get("/api/state").json()["user"]["id"]
+
+
+def add_jobs():
+    with db.Session.begin() as tx:
+        return worker.save_rows(
+            tx,
+            [
+                record(
+                    "test",
+                    "govt",
+                    "https://example.org/post",
+                    "Assistant Programmer",
+                    "Ministry",
+                    "2098-12-31",
+                    "ঢাকা",
+                    "CSE",
+                    9,
+                ),
+                record(
+                    "test",
+                    "private",
+                    "https://example.org/sales",
+                    "Sales Executive",
+                    "Business",
+                    "2098-10-20",
+                ),
+                record(
+                    "test",
+                    "private",
+                    "https://example.org/it",
+                    "Software Developer",
+                    "IT Co.",
+                    "2098-10-20",
+                ),
+            ],
+        )
+
+
+def test_accounts_and_ownership():
+    a, b = client(), client()
+    signup(a, "one@example.org")
+    signup(b, "two@example.org")
+    j = add_jobs()[0]
+    assert a.get("/api/admin").status_code == 403
+    assert (
+        a.put(
+            "/api/admin/plans/pro",
+            json={"email": True, "telegram": True, "reminder_limit": 0},
+        ).status_code
+        == 403
+    )
+    assert (
+        a.post(
+            "/api/save/" + j.id, headers={"Origin": "https://example.org"}
+        ).status_code
+        == 403
+    )
+    assert a.post("/api/save/" + j.id).is_success
+    assert a.post("/api/reminders", json={"job_id": j.id, "days": 1}).is_success
+    state = a.get("/api/state").json()
+    rid = state["reminders"][0]["id"]
+    assert not b.get("/api/state").json()["saved"]
+    assert b.delete("/api/reminders/" + str(rid)).status_code == 404
+    assert a.delete("/api/reminders/" + str(rid)).is_success
+    assert not a.get("/api/state").json()["reminders"]
+    assert a.post("/api/logout").is_success
+    assert "user" not in a.get("/api/state").json()
+    assert a.post("/api/save/" + j.id).status_code == 401
+    assert a.post(
+        "/api/auth/login",
+        json={"email": "one@example.org", "password": "test-only-passphrase"},
+    ).is_success
+    assert a.get("/api/state").json()["saved"] == [j.id]
+
+
+def test_plans_expiry_suspension():
+    a, b = client(), client()
+    uid = signup(a, "admin@example.org")
+    other = signup(b, "normal@example.org")
+    with db.Session.begin() as tx:
+        tx.get(db.User, uid).admin = True
+    assert a.get("/api/admin").is_success
+    assert a.put(
+        "/api/admin/plans/free",
+        json={"reminder_limit": 1, "email": False, "telegram": True},
+    ).is_success
+    j = add_jobs()[0]
+    assert b.post("/api/reminders", json={"job_id": j.id, "days": 1}).is_success
+    assert b.post("/api/reminders", json={"job_id": j.id, "days": 2}).status_code == 403
+    path = f"/api/admin/users/{other}"
+    assert a.put(path, json={"plan": "pro", "days": 30, "active": True}).is_success
+    expires = b.get("/api/state").json()["user"]["pro_until"]
+    assert expires
+    assert a.put(path, json={"plan": "pro", "days": None, "active": True}).is_success
+    assert b.get("/api/state").json()["user"]["pro_until"] == expires
+    assert b.post("/api/reminders", json={"job_id": j.id, "days": 2}).is_success
+    with db.Session.begin() as tx:
+        tx.get(db.User, other).pro_until = db.now() - 1
+    assert b.get("/api/state").json()["user"]["plan"] == "free"
+    assert a.put(path, json={"plan": "free", "active": False}).is_success
+    assert b.post("/api/test").status_code == 401
+
+
+def test_all_subjects_and_custom_fields():
+    c = client()
+    signup(c, "any-field@example.org")
+    prefs = {
+        "sector": "all",
+        "grade": 0,
+        "location": "",
+        "keywords": [],
+        "alerts": True,
+    }
+    assert c.put("/api/profile", json=prefs).is_success
+    with db.Session.begin() as tx:
+        worker.save_rows(
+            tx,
+            [
+                record(
+                    "test",
+                    "govt",
+                    "https://example.org/museum",
+                    "Museum Curator",
+                    "Museum",
+                    "2099-12-01",
+                    info="Zoology degree",
+                ),
+                record(
+                    "test",
+                    "private",
+                    "https://example.org/farm",
+                    "Agriculture Officer",
+                    "Farm",
+                    "2099-12-02",
+                ),
+                record(
+                    "test",
+                    "private",
+                    "https://example.org/arts",
+                    "Ceramic Artist",
+                    "Gallery",
+                    "2099-12-03",
+                ),
+                record(
+                    "test",
+                    "govt",
+                    "https://example.org/rare",
+                    "Archivist",
+                    "Archive",
+                    "2099-12-04",
+                    info="Palaeography",
+                ),
+            ],
+        )
+    worker.match_all()
+    worker.match_all()
+    state = c.get("/api/state").json()
+    assert state["user"]["profile"]["subjects"] == []
+    assert len([j for j in state["jobs"] if j["reasons"]]) == 4
+    assert len([n for n in state["notices"] if n["kind"] == "match"]) == 4
+    assert c.put(
+        "/api/profile",
+        json={**prefs, "subjects": ["Agriculture", "প্রাণিবিজ্ঞান", "Palaeography"]},
+    ).is_success
+    matches = {j["title"] for j in c.get("/api/state").json()["jobs"] if j["reasons"]}
+    assert matches == {"Agriculture Officer", "Museum Curator", "Archivist"}
+    assert (
+        c.put("/api/profile", json={**prefs, "subjects": ["a" * 71]}).status_code == 400
+    )
+    assert c.put("/api/profile", json={**prefs, "subjects": [" "]}).status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("subject", "title"),
+    [
+        ("নার্সিং", "Senior Nurse - Midwife"),
+        ("ফার্মেসি", "Pharmacist"),
+        ("সাংবাদিকতা", "Journalist"),
+        ("পরিসংখ্যান", "Statistician"),
+    ],
+)
+def test_occupation_aliases_do_not_establish_a_degree(subject, title):
+    j = db.Job(title=title, info="", org="Employer", sector="private", location="")
+    p = main.Profile(
+        subjects=[subject], sector="all", grade=0, location="", keywords=[], alerts=True
+    ).model_dump()
+    assert subject in reasons(j, p)
+    assert assess(j, {**p, "degree": subject})["review"] == ["degree"]
+
+
+def test_profile_and_deadline_change():
+    c = client()
+    signup(c, "match@example.org")
+    jobs = add_jobs()
+    prefs = {
+        "sector": "all",
+        "subjects": ["CSE / IT"],
+        "keywords": [],
+        "location": "",
+        "grade": 9,
+        "alerts": True,
+    }
+    for _ in range(2):
+        assert c.put("/api/profile", json=prefs).is_success
+    s = c.get("/api/state").json()
+    assert len(s["notices"]) == 2
+    assert {j["title"] for j in s["jobs"] if j["reasons"]} == {
+        "Assistant Programmer",
+        "Software Developer",
+    }
+    assert c.put(
+        "/api/profile", json={**prefs, "subjects": ["Business / Marketing"]}
+    ).is_success
+    assert len([j for j in c.get("/api/state").json()["jobs"] if j["reasons"]]) == 1
+    assert c.post("/api/reminders", json={"job_id": jobs[0].id, "days": 1}).is_success
+    with db.Session.begin() as tx:
+        job = tx.get(db.Job, jobs[0].id)
+        before = job.deadline
+        job.deadline = "2099-01-03"
+        worker.deadline_changed(tx, job, before)
+        new_time = worker.before_day(job, 1)
+    r = c.get("/api/state").json()
+    assert r["reminders"][0]["due"] == new_time and r["notices"][0]["kind"] == "update"
+    assert c.post("/api/read").is_success
+    assert all(n["seen"] for n in c.get("/api/state").json()["notices"])
+    assert date_from_bn("১৪ জানুয়ারি ২০২৭ বিকাল ৫:০০ ঘটিকা") == ("2027-01-14", 1799924400)
+
+
+def test_delivery(monkeypatch):
+    captured = []
+
+    class Mailbox:
+        async def handle_DATA(self, server, session, envelope):
+            captured.append(BytesParser(policy=default).parsebytes(envelope.content))
+            return "250 OK"
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    smtp = Controller(Mailbox(), hostname="127.0.0.1", port=port)
+    smtp.start()
+    try:
+        for k, v in {
+            "SMTP_HOST": "127.0.0.1",
+            "SMTP_FROM": "jobs@example.org",
+            "SMTP_SECURITY": "local",
+            "SMTP_PORT": str(port),
+            "TELEGRAM_BOT_NAME": "test",
+            "TELEGRAM_BOT_TOKEN": "fake",
+        }.items():
+            monkeypatch.setenv(k, v)
+        sent = []
+        events = []
+
+        class Reply:
+            def __init__(self, data):
+                self.data = data
+
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"ok": True, "result": self.data}
+
+        def fake_telegram(url, json, timeout):
+            if url.endswith("getUpdates"):
+                return Reply(events)
+            assert url.endswith("sendMessage")
+            sent.append(json)
+            return Reply({})
+
+        monkeypatch.setattr(messaging.httpx, "post", fake_telegram)
+        c = client()
+        uid = signup(c, "alerts@example.org")
+        assert c.post("/api/channels/email", json={"enabled": True}).json()["verify"]
+        code = captured[0].get_content().strip().splitlines()[-1]
+        assert c.post("/api/verify", json={"code": code}).is_success
+        assert c.post("/api/verify", json={"code": code}).status_code == 400
+        token = (
+            c.post("/api/channels/telegram", json={"enabled": True})
+            .json()["connect"]
+            .split("=")[-1]
+        )
+        events.append(
+            {
+                "update_id": 1,
+                "message": {
+                    "chat": {"type": "private", "id": 123},
+                    "text": "/start " + token,
+                },
+            }
+        )
+        assert messaging.telegram_updates(0) == 2
+        assert c.get("/api/state").json()["user"]["tg_on"]
+        c.put(
+            "/api/profile",
+            json={
+                "sector": "govt",
+                "subjects": ["CSE / IT"],
+                "keywords": [],
+                "location": "",
+                "grade": 9,
+                "alerts": True,
+            },
+        )
+        if os.getenv("TEST_LIVE_CATALOG") == "1":
+            with sqlite3.connect(
+                (db.ROOT / "data" / "jobwatch.db").as_uri() + "?mode=ro", uri=True
+            ) as live:
+                live.row_factory = sqlite3.Row
+                bitac = live.execute(
+                    "SELECT * FROM jobs WHERE org='BITAC' AND grade=9"
+                ).fetchone()
+                assert bitac and bitac["source"] == "BITAC · Teletalk"
+                print(
+                    "Replaying actual listing",
+                    bitac["title"],
+                    bitac["url"],
+                    bitac["deadline"],
+                )
+                with db.Session.begin() as tx:
+                    j = worker.save_rows(tx, [dict(bitac)])[0]
+        else:
+            j = add_jobs()[0]
+        for _ in range(2):
+            with db.Session.begin() as tx:
+                worker.alert_matches(tx, tx.get(db.User, uid), worker.open_jobs(tx))
+        assert c.post(
+            "/api/reminders", json={"job_id": j.id, "due": db.now() + 60}
+        ).is_success
+        monkeypatch.setattr(worker, "now", lambda: db.now() + 61)
+        for _ in range(2):
+            worker.tick()
+            messaging.deliver()
+        state = c.get("/api/state").json()
+        assert [n["kind"] for n in state["notices"]] == ["reminder", "match"]
+        assert all(
+            n["delivery"] == {"email": "accepted", "telegram": "accepted"}
+            for n in state["notices"]
+        )
+        assert len(captured) == 3 and len(sent) == 2
+        assert (
+            sent[-1]["chat_id"] == "123" and "Assistant Programmer" in sent[-1]["text"]
+        )
+        assert "Reminder" in captured[-1]["Subject"]
+        assert j.url in captured[-1].get_content() and j.url in sent[-1]["text"]
+        print("Loopback SMTP and mock Bot API each accepted one match and one reminder")
+        assert c.post("/api/test").is_success
+        monkeypatch.setattr(messaging, "bot", lambda *a: 1 / 0)
+        messaging.deliver()
+        assert (
+            c.get("/api/state").json()["notices"][0]["delivery"]["telegram"]
+            == "pending"
+        )
+        assert c.post("/api/channels/telegram", json={"enabled": False}).is_success
+        with db.Session.begin() as tx:
+            tx.query(db.Delivery).update({db.Delivery.next_try: 0})
+        messaging.deliver()
+        assert (
+            c.get("/api/state").json()["notices"][0]["delivery"]["telegram"]
+            == "cancelled"
+        )
+    finally:
+        smtp.stop()
+
+
+@pytest.mark.parametrize("mode", ["openai", "anthropic"])
+def test_gateway_evidence(monkeypatch, mode):
+    monkeypatch.setenv("JOB_AI_PROVIDER", mode)
+    for name in (
+        "JOB_AI_KEY",
+        "JOB_AI_MODEL",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_MODEL",
+    ):
+        monkeypatch.setenv(name, "test")
+    monkeypatch.setenv("JOB_AI_URL", "https://test.invalid/chat/completions")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://test.invalid")
+    job = db.Job(title="Lecturer, Department of Science")
+    requirement = "Candidates must hold an Economics degree."
+    doc = {
+        "pages": [
+            {
+                "method": "PDF",
+                "text": "Qualifications for Assistant Professor: previous research in Geography. Qualifications for Lecturer: "
+                + requirement,
+            }
+        ],
+        "truncated": False,
+    }
+    monkeypatch.setattr(circular, "read_pdf", lambda data: doc)
+    proposal = {"role": "Lecturer", "page": 1, "qualification": requirement}
+
+    def respond(url, **kwargs):
+        assert url.startswith("https://test.invalid/")
+        user = json.loads(kwargs["json"]["messages"][-1]["content"])
+        assert (
+            set(user) == {"pages", "position"} and "Geography" not in user["pages"]["1"]
+        )
+        output = json.dumps(proposal)
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json=(
+                {"content": [{"type": "text", "text": output}]}
+                if mode == "anthropic"
+                else {"choices": [{"message": {"content": output}}]}
+            ),
+        )
+
+    monkeypatch.setattr(httpx, "post", respond)
+
+    def run():
+        return circular.analyze(
+            "https://jobs.du.ac.bd/storage/circular/test.pdf", b"", job, allow_ai=True
+        )
+
+    assert run()["gateway"] == "verified"
+    proposal["qualification"] = "previous research in Geography."
+    result = run()
+    assert result["gateway"] == "rejected" and "Geography" not in result["quote"]
+
+    def outage(*args, **kwargs):
+        raise httpx.ReadTimeout("timeout")
+
+    monkeypatch.setattr(httpx, "post", outage)
+    result = run()
+    assert result["gateway"] == "unavailable" and requirement in result["quote"]
+    doc["pages"][0].update(method="OCR", confidence=45)
+    assert run()["status"] == "review"
+    doc["pages"][0]["text"] += " Qualifications for Lecturer (other): unrelated"
+    assert "quote" not in run()
+
+
+def test_pdf_origin_and_grade(monkeypatch):
+    for url in (
+        "http://jobs.du.ac.bd/storage/circular/a.pdf",
+        "https://jobs.du.ac.bd.fake.org/storage/circular/a.pdf",
+        "https://jobs.du.ac.bd/storage/circular/../a.pdf",
+        "https://127.0.0.1/a.pdf",
+    ):
+        assert not circular.permitted(url)
+    job = db.Job(title="Assistant Programmer", grade=9)
+    doc = {
+        "pages": [
+            {
+                "text": "(০২) অ্যাসিস্ট্যান্ট প্রোগ্রামার গ্রেড-১০ কম্পিউটার সায়েন্স\n(০৩) Accounting",
+                "method": "OCR",
+                "confidence": 90,
+            }
+        ],
+        "truncated": False,
+    }
+    monkeypatch.setattr(circular, "read_pdf", lambda data: doc)
+    result = circular.analyze(circular.BITAC + "docs/20261213.pdf", b"", job)
+    assert (
+        result["conflict"]
+        and result["status"] == "review"
+        and "Accounting" not in result["quote"]
+    )
+
+
+def test_generic_attachment_and_blocked_gateway(monkeypatch):
+    link = "https://jobs.actionaidbd.org/uploads/circular/notice.pdf"
+    job = db.Job(
+        source="ActionAid Bangladesh",
+        title="Outreach Officer",
+        url="https://jobs.actionaidbd.org/job-details/ABC",
+        sector="private",
+    )
+    html = BeautifulSoup(
+        f'<a href="{link}">Job circular</a><iframe src="{link}#page=1"></iframe><a href="https://other.example/cv.pdf">unknown</a>',
+        "html.parser",
+    )
+    listing = attachments.discover(None, job, html)
+    assert listing["links"] == [link] and listing["unsupported"]
+    assert not attachments.permitted(
+        "https://jobs.actionaidbd.org/uploads/circular/%2e%2e/test.pdf"
+    )
+    pages = [
+        {"text": "Position: Outreach Officer", "method": "PDF"},
+        {
+            "text": "Educational Qualification and Experience Master’s degree in Journalism.",
+            "method": "PDF",
+        },
+    ]
+    monkeypatch.setattr(
+        circular, "read_pdf", lambda _: {"pages": pages, "truncated": False}
+    )
+    monkeypatch.setattr(enrichment, "download", lambda client, url: b"fake")
+    for k, v in {
+        "JOB_AI_PROVIDER": "openai",
+        "JOB_AI_KEY": "test",
+        "JOB_AI_MODEL": "test",
+        "JOB_AI_URL": "https://gateway.invalid/chat/completions",
+    }.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, **kwargs: httpx.Response(
+            400,
+            request=httpx.Request("POST", url),
+            json={"error": {"message": "content-blocked"}},
+        ),
+    )
+    out, remaining = enrichment.process(job, listing, {}, None, 3, threading.Event())
+    assert out["gateway"] == "content-blocked" and out["page"] == 2 and remaining == 0
+    assert "Journalism" in out["quote"] and out["partial"]
+    monkeypatch.setattr(circular.gateway, "provider", lambda: "local")
+    monkeypatch.setattr(
+        circular.gateway.local_ai, "extract_fact", lambda text: "Master's degree"
+    )
+    result = circular.analyze(link, b"", job, allow_ai=True)
+    assert result["gateway"] == "verified" and result["ai_fact"] == "Master’s degree"
+    assert not circular.verified_fact("BDT 15,000", "BDT 15,000")
+    assert not circular.verified_fact("Graduate degree", "Graduate assistant")
+    pages[0]["text"] = "Position: Another Officer"
+    assert circular.analyze(link, b"", job)["status"] == "review"
+
+
+def test_detail_html_and_ocr():
+    j = db.Job(
+        title="Researcher",
+        org="Example Institute",
+        url="https://www.bdjobslive.com/bdjobs-details/post",
+        source="BDJobs Live",
+        sector="private",
+        info="",
+        location="",
+    )
+    d = BeautifulSoup(
+        '<main><div id="section-education">Education Degree in Zoology</div></main><a href="/media/v1/job_files/a.pdf">Other jobs</a>',
+        "html.parser",
+    )
+    listing = attachments.discover(None, j, d)
+    assert not listing["links"]
+    j.analysis = db.Analysis(pdf=attachments.html_result(j, listing))
+    p = main.Profile(
+        sector="all",
+        subjects=[],
+        keywords=["Zoology"],
+        alerts=True,
+        location="",
+        grade=0,
+    ).model_dump()
+    assert "HTML" in reasons(j, p)
+    p.update(subjects=["CSE / IT"], keywords=[])
+    j.analysis.pdf.update(
+        quote="Education Bachelor/Honors · Skills CRM software and dealer network"
+    )
+    assert not reasons(j, p)
+    p.update(subjects=["Education"])
+    assert not reasons(j, p)
+    j.analysis.pdf.update(quote="Education Bachelor of Education · Experience 2 years")
+    assert reasons(j, p)
+    p.update(subjects=["CSE / IT"])
+    j.analysis.pdf.update(quote="Education Bachelor in Computer Science · Skills Sales")
+    assert "HTML" in reasons(j, p)
+    assert attachments.permitted(
+        "https://www.bdjobslive.com/media/v1/job_files/test.pdf"
+    )
+    text = "০১। স্বাস্থ্য সহকারী গ্রেড-১৬ এইচএসসি বা সমমান\n০২। চালক অষ্টম শ্রেণি পাস"
+    row = circular.gov_row(text, "স্বাস্থ্য সহকারী")
+    assert "সমমান" in row and "চালক" not in row
+    first = record(
+        "ActionAid Bangladesh",
+        "private",
+        "https://jobs.actionaidbd.org/job-details/AA",
+        "Officer",
+        "ActionAid",
+        "2098-01-01",
+    )
+    second = record(
+        "ActionAid Bangladesh",
+        "private",
+        "https://jobs.actionaidbd.org/job-details/BB",
+        "Officer",
+        "ActionAid",
+        "2098-01-01",
+    )
+    assert first["id"] == second["id"]
+
+
+def test_shared_listing_cannot_mix_roles():
+    html = BeautifulSoup(
+        '<div class="job-card"><div class="job-title">Teacher</div><h4>Requirements</h4><p>Physics degree</p></div>'
+        '<div class="job-card"><div class="job-title">Director</div><h4>Requirements</h4><p>Economics degree</p></div>',
+        "html.parser",
+    )
+    j = db.Job(title="Director", url=attachments.PRESIDENCY)
+    extracted = attachments.discover(None, j, html)
+    assert "Economics" in extracted["text"] and "Physics" not in extracted["text"]
+    assert not circular.permitted(
+        "https://www.bdjobslive.com@attacker.invalid/media/v1/job_files/f.pdf"
+    )
+    assert not circular.permitted(
+        "https://www.bdjobslive.com/media/v1/job_files/../f.pdf"
+    )
+
+
+def test_all_sites_have_detail_readers():
+    from urllib.parse import urlsplit
+
+    from app.sources import FEEDS
+
+    assert {urlsplit(url).netloc for url, _ in FEEDS.values()} == set(attachments.PAGES)
+    assert set(attachments.PAGES) <= set(attachments.FILES)
+
+
+def test_scan_budget_and_caching(monkeypatch):
+    with db.Session.begin() as tx:
+        worker.save_rows(
+            tx,
+            [
+                record(
+                    "University of Dhaka",
+                    "govt",
+                    f"https://jobs.du.ac.bd/job_details/{n}",
+                    "Lecturer",
+                    "DU",
+                    "2098-12-31",
+                )
+                for n in (1, 2, 3)
+            ],
+        )
+    calls = []
+
+    def fake_analyze(url, data, job, allow_ai=False):
+        calls.append(allow_ai)
+        return {"status": "evidence", "gateway": "verified" if allow_ai else "off"}
+
+    monkeypatch.setattr(enrichment, "detail", lambda client, url: object())
+    monkeypatch.setattr(
+        enrichment,
+        "discover",
+        lambda client, job, doc: {"links": [job.url], "text": ""},
+    )
+    monkeypatch.setattr(enrichment, "download", lambda client, url: url.encode())
+    monkeypatch.setattr(enrichment, "analyze", fake_analyze)
+    monkeypatch.setattr(enrichment.time, "sleep", lambda _: None)
+    monkeypatch.setattr(enrichment.gateway, "provider", lambda: "off")
+    stop = threading.Event()
+    enrichment.documents(stop)
+    enrichment.documents(stop)
+    assert calls == [False, False, False]
+    calls.clear()
+    monkeypatch.setattr(enrichment.gateway, "provider", lambda: "openai")
+    monkeypatch.setenv("JOB_AI_LIMIT", "1")
+    for count in (1, 2, 3, 3):
+        enrichment.documents(stop)
+        assert calls == [True] * count
+
+
+def test_review_and_hard_filters():
+    job = db.Job(
+        sector="govt",
+        title="Technology Specialist",
+        info="3 Year Experience",
+        location="",
+    )
+    job.analysis = db.Analysis(topics=[["CSE / IT", 0.95], ["Science", 0.80]])
+    p = main.Profile(
+        sector="govt",
+        subjects=["CSE / IT"],
+        grade=9,
+        alerts=True,
+        keywords=[],
+        location="Dhaka",
+        degree="ICT",
+        experience=1,
+    ).model_dump()
+    result = assess(job, p)
+    assert set(result["review"]) == {"semantic", "location", "grade", "degree"}
+    assert result["blocked"] == ["experience"]
+    p.update(review_alerts=True)
+    assert not reasons(job, p)
+    p.update(experience=3)
+    assert reasons(job, p)
+    p.update(review_alerts=False)
+    assert not reasons(job, p)
+
+
+def test_experience_in_circular():
+    p = main.Profile(
+        sector="all",
+        subjects=[],
+        grade=0,
+        alerts=True,
+        keywords=[],
+        location="",
+        experience=2,
+    ).model_dump()
+    job = db.Job(sector="govt", title="Director", info="", location="")
+    d = {
+        "page": 1,
+        "status": "evidence",
+        "method": "PDF",
+        "quote": "At least 3 years of experience.",
+    }
+    job.analysis = db.Analysis(pdf=d)
+    assert assess(job, p)["blocked"] == ["experience"]
+    d.update(quote="কমপক্ষে ১৫ (পনের) বৎসরের প্রশাসনিক অভিজ্ঞতা", method="OCR")
+    assert assess(job, p)["review"] == ["experience", "ocr"]
+
+
+def test_pdf_only_alert_and_grade_filter():
+    c = client()
+    uid = signup(c, "economics@example.org")
+    p = {
+        "sector": "govt",
+        "subjects": [],
+        "grade": 9,
+        "alerts": True,
+        "keywords": ["Economics"],
+        "degree": "Economics",
+        "location": "",
+        "cgpa": 3.6,
+    }
+    assert c.put("/api/profile", json={**p, "cgpa": 4.9}).status_code == 422
+    assert c.put("/api/profile", json=p).is_success
+    with db.Session.begin() as tx:
+        post = worker.save_rows(
+            tx,
+            [
+                record(
+                    "test",
+                    "govt",
+                    "https://example.org/lecturer",
+                    "Lecturer",
+                    "IBA",
+                    "2098-01-03",
+                    grade=9,
+                )
+            ],
+        )[0]
+        worker.alert_matches(tx, tx.get(db.User, uid), [post])
+    assert not c.get("/api/state").json()["notices"]
+    proof = {
+        "status": "evidence",
+        "method": "PDF",
+        "page": 1,
+        "quote": "Economics with a minimum CGPA of 3.50 (on a 4.00-point scale).",
+    }
+    with db.Session.begin() as tx:
+        tx.add(db.Analysis(job_id=post.id, pdf=proof))
+    for _ in range(2):
+        with db.Session.begin() as tx:
+            worker.alert_matches(tx, tx.get(db.User, uid), worker.open_jobs(tx))
+    state = c.get("/api/state").json()
+    assert len(state["notices"]) == 1
+    assert "PDF · p.1" in state["jobs"][0]["reasons"] and not state["jobs"][0]["review"]
+    assert c.put("/api/profile", json={**p, "cgpa": 3.1}).is_success
+    assert c.get("/api/state").json()["jobs"][0]["blocked"] == ["cgpa"]
+
+
+@pytest.mark.skipif(
+    os.getenv("TEST_LIVE_CATALOG") != "1", reason="requires current catalogue"
+)
+def test_real_circular_matches():
+    with sqlite3.connect(
+        (db.ROOT / "data/jobwatch.db").as_uri() + "?mode=ro", uri=True
+    ) as src:
+        src.row_factory = sqlite3.Row
+        jobs = []
+        for row in src.execute(
+            "SELECT j.*,a.pdf FROM jobs j JOIN analysis a ON j.id=a.job_id WHERE j.org='BITAC' OR j.url LIKE '%jobs.du.ac.bd/job_details/401'"
+        ):
+            raw = dict(row)
+            doc = json.loads(raw.pop("pdf"))
+            jobs.append(db.Job(**raw, analysis=db.Analysis(pdf=doc)))
+    bitac = next(j for j in jobs if j.org == "BITAC")
+    assert bitac.analysis.pdf["method"] == "OCR" and bitac.analysis.pdf["grade"] == 9
+    iba = next(j for j in jobs if j.org == "University of Dhaka")
+    p = main.Profile(
+        sector="govt",
+        subjects=[],
+        grade=9,
+        alerts=True,
+        keywords=["Economics"],
+        location="Dhaka",
+        degree="Economics",
+        cgpa=3.6,
+    ).model_dump()
+    assert "economics" not in (iba.title + iba.info).lower()
+    assert "CGPA ≥ 3.50" in reasons(iba, p) and not reasons(bitac, p)
+    p.update(cgpa=3)
+    assert "cgpa" in assess(iba, p)["review"] and not reasons(iba, p)
+    with sqlite3.connect(
+        (db.ROOT / "data/jobwatch.db").as_uri() + "?mode=ro", uri=True
+    ) as src:
+        src.row_factory = sqlite3.Row
+        row = dict(
+            src.execute(
+                "SELECT j.*,a.pdf FROM jobs j JOIN analysis a ON j.id=a.job_id WHERE j.source='ActionAid Bangladesh' AND j.title LIKE '%Youth-hub%'"
+            ).fetchone()
+        )
+    proof = json.loads(row.pop("pdf"))
+    assert (
+        proof["gateway"] == "verified"
+        and proof["ai_fact"] in proof["quote"]
+        and proof["page"] == 2
+    )
+    p.update(
+        sector="private",
+        grade=0,
+        location="",
+        keywords=["International Relations"],
+        degree="",
+        cgpa=None,
+    )
+    c = client()
+    signup(c, "ngo@example.org")
+    assert c.put("/api/profile", json=p).is_success
+    with db.Session.begin() as tx:
+        tx.add(db.Job(**row, analysis=db.Analysis(pdf=proof)))
+    worker.match_all()
+    worker.match_all()
+    s = c.get("/api/state").json()
+    assert len(s["notices"]) == 1 and "PDF · p.2" in s["jobs"][0]["reasons"]
+    print("Real circulars verified: BITAC OCR and DU IBA PDF-only subject + CGPA.")

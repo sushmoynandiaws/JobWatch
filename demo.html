@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>প্রোফাইলের সঙ্গে মিল ও রিমাইন্ডার | চাকরির অ্যালার্ট ডেমো</title>
+<style>*{box-sizing:border-box}html{scroll-padding:18px}body{--paper:#f5f5f5;--ink:#2d3142;--muted:#4f5d75;--rule:#bfc0c0;--hot:#bf4520;--link:#2e5aa8;--sans:'Geist','Noto Sans Bengali','Nirmala UI',system-ui,sans-serif;--mono:'Geist Mono',Consolas,monospace;--serif:'Instrument Serif','Noto Serif Bengali','Nirmala UI',serif;font:17px/1.7 var(--sans);color:var(--ink);background:var(--paper);margin:0}main{max-width:1104px;margin:auto;padding:24px 40px 64px}header,footer,nav{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{border-bottom:1px solid var(--ink);padding:0 0 16px}nav{gap:24px}a{color:var(--link);text-underline-offset:4px;text-decoration-thickness:1px}a:hover{text-decoration-thickness:2px}a:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible,.diagram-container:focus-visible{outline:3px solid var(--link);outline-offset:3px}a.brand,.brand{font:normal 30px/1.2 var(--serif);color:var(--ink);text-decoration:none}.brand span,.accent{color:var(--hot)}nav a{font-size:15px;text-decoration:none;font-weight:500}.label,.kicker{font:600 12px/1.6 var(--mono);color:var(--muted);letter-spacing:.08em}.kicker{color:var(--hot)}h1,h2,h3,p,figure,dl,dd{margin:0}h1,h2{font-family:var(--serif);font-weight:600;line-height:1.35}h1{font-size:clamp(32px,4.3vw,50px);margin:12px 0}h2{font-size:clamp(26px,3vw,34px);margin:8px 0 16px}h3{font-size:19px;font-weight:600;line-height:1.5}.intro{padding:36px 0 24px}.intro p{color:var(--muted);max-width:850px;font-size:18px}.diagram-container{width:100%;overflow-x:auto}svg{width:100%;min-width:960px;display:block}svg text{text-anchor:middle}.tag{font:600 11px var(--mono);letter-spacing:1px}.node{font:600 19px var(--sans);fill:var(--ink)}.sub{font:400 15px var(--sans);fill:var(--muted)}.legend text{text-anchor:start;fill:var(--muted);font:500 14px var(--sans)}.small,figcaption,footer{font-size:14px;color:var(--muted)}figcaption{border-top:1px solid var(--rule);padding-top:12px}.phone{display:none}section{margin-top:40px;border-top:1px solid var(--ink);padding-top:24px}p+p{margin-top:12px}strong{font-weight:600}.split{display:grid;grid-template-columns:1.1fr 1fr;gap:32px}.split>*{min-width:0}.note{padding:20px 24px;border-left:3px solid var(--hot);background:#ececec}.note h3{margin-bottom:8px}dl>div{display:grid;grid-template-columns:25% 1fr;gap:20px;padding:16px 0;border-top:1px solid var(--rule)}dt{font-weight:600}dd{color:var(--muted)}code{font:500 .84em/1.5 var(--mono);overflow-wrap:anywhere;color:var(--ink)}.cta,button{display:inline-block;color:var(--paper);background:var(--ink);border:none;padding:11px 18px;border-radius:6px;font:500 16px/1.5 var(--sans);cursor:pointer;text-decoration:none}.cta:hover,button:hover{background:var(--link)}footer{padding:20px 0 0;margin-top:36px;border-top:1px solid var(--ink)}@media(max-width:1039px){.phone{display:block;color:var(--muted);font-size:14px}}@media(max-width:760px){main{padding:16px 20px 40px}nav{gap:14px}.split,dl>div{grid-template-columns:1fr;gap:10px}.split{gap:20px}.intro{padding:24px 0 16px}.intro p{font-size:16px}section{margin-top:28px}body{font-size:16px}}@media print{.diagram-container{overflow:visible}svg{min-width:0}main{padding:0;max-width:none}.phone,nav,.cta,button{display:none}body{font-size:11pt;background:white}figure,dl>div,.note{break-inside:avoid}h2,h3{break-after:avoid}section{margin-top:20px}.intro{padding:12px 0}h1{font-size:26pt}h2{font-size:19pt}}
+body{background:#f8f8f6}.brand{font-family:Georgia,'Nirmala UI',serif;letter-spacing:-1px}h1,h2{font-family:'Nirmala UI','Noto Sans Bengali',sans-serif}h1{font-size:clamp(30px,4vw,42px)}
+.grid{display:grid;grid-template-columns: minmax(276px, .85fr) minmax(360px,1.55fr);gap:28px;align-items:start}
+.panel{border:1px solid var(--rule);border-radius:8px;padding:24px;background:white;min-width:0}
+.profile{background:#eceeec;border-color:#d7dad8}.panel h2,.grid h2{font-size:25px;margin:4px 0 12px}.panel>label{display:block;font-weight:600;font-size:15px;margin:14px 0 6px}
+select,#age,input[type=datetime-local]{width:100%;min-width:0;border:1px solid #98a2ac;padding:9px 10px;font:inherit;color:var(--ink);background:#fff;border-radius:5px;font-size:16px}
+#outcome{padding:8px 0 0}.verdict{font:600 21px/1.4 var(--sans);color:var(--hot)}[data-match=pass] .verdict{color:#21614a}
+.reasons{padding:0;list-style:none;margin:10px 0 0}.reasons li{position:relative;padding:8px 0 8px 28px;border-top:1px solid #dee1e5;font-size:16px}
+.reasons li::before{content:attr(data-check);position:absolute;left:2px;font:bold 19px/1.5 var(--sans);color:#21614a}.reasons li[data-check="?"]::before,.reasons li[data-check="×"]::before{color:var(--hot)}
+.flat{padding:0;color:var(--link);background:transparent;font-size:15px;text-decoration:underline;text-underline-offset:4px}.flat:hover{background:transparent;color:var(--hot)}
+.line{border-top:1px solid var(--rule);padding-top:14px;margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.links{display:flex;gap:8px 22px;flex-wrap:wrap;margin-top:12px;font-size:15px}.date{font-size:clamp(19px,2.1vw,24px);line-height:1.5;font-weight:600;margin:6px 0}
+.times{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.times label{border-radius:6px;padding:7px 10px;border:1px solid var(--rule);cursor:pointer;background:white;font-size:15px}.times label:has(:checked){border-color:var(--link);color:var(--link);background:#f0f4fa}
+.times input{accent-color:var(--link);margin:0 6px 0 0;width:15px;height:15px;vertical-align:middle}#timeline{padding:0;margin:12px 0 18px;list-style:none}
+#timeline li{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;border-top:1px solid #dde0e4;padding:10px 0;font-size:16px}#timeline span{color:var(--muted)}button:disabled{opacity:.58;cursor:not-allowed}#when{margin-top:14px}#references a{display:inline-block;margin-right:16px}.caps{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+#reminders{margin-top:28px}.explain{margin:14px 0 0;color:var(--muted);font-size:15px}.notice{border-left:3px solid var(--hot);padding-left:14px;color:var(--ink);margin:16px 0;font-size:15px}#calendar{width:100%;margin-top:2px}
+@media(max-width:805px){.grid{grid-template-columns:1fr;gap:16px}.panel{padding:18px}.profile{padding:18px}#reminders{margin-top:16px}.grid .panel{width:100%}.grid>div{min-width:0}.intro p{font-size:16px}}
+</style></head>
+<body><main>
+<header><a href="architecture.html" class="brand" lang="en">JobWatch <span>BD</span></a><nav><a href="architecture.html">আর্কিটেকচার</a><a href="#reminders">রিমাইন্ডার</a><a href="#references">তথ্যসূত্র</a></nav></header>
+<div class="intro"><div class="kicker">INTERACTIVE DEMO &nbsp; / &nbsp; 02</div>
+<h1>এই পদটি কি আপনার জন্য?</h1>
+<p>বিটাকের একটি বাস্তব বিজ্ঞপ্তি দিয়ে পরীক্ষা করুন। নমুনা প্রোফাইল বদলালে কারণসহ ফল দেখাবে। আপনার দেওয়া তথ্য এই পাতায় থাকে। পাতা বন্ধ করলে সেটি সংরক্ষিত থাকবে না।</p></div>
+<noscript>প্রোফাইল ও রিমাইন্ডার পরীক্ষা করতে ব্রাউজারে JavaScript চালু করুন।</noscript>
+<div class="grid">
+<form class="panel profile" id="profile" autocomplete="off">
+<div class="caps"><span class="label">01 / PROFILE</span><button type="reset" class="flat">নমুনা ফিরিয়ে আনুন</button></div>
+<h2>আমার পছন্দ</h2>
+<label for="grade">কোন গ্রেড চাই</label>
+<select id="grade"><option value="9">শুধু গ্রেড ৯</option><option value="10">শুধু গ্রেড ১০</option><option value="any">সব গ্রেড</option></select>
+<label for="degree">স্নাতক (সম্মান) বা সমমানের বিষয়</label>
+<select id="degree"><option>CSE</option><option>CS</option><option>ICT</option><option>EEE</option><option value="unknown">অন্য / সমমান নিশ্চিত নই</option><option value="none">এই ডিগ্রি নেই</option></select>
+<label for="result">ফলাফল</label>
+<select id="result"><option value="yes">দ্বিতীয় শ্রেণি বা তার বেশি</option><option value="unknown">সমমান যাচাই বাকি</option><option value="no">দ্বিতীয় শ্রেণির নিচে</option></select>
+<label for="age">১ ডিসেম্বর ২০২৬-এ পূর্ণ বয়স</label>
+<input id="age" type="text" maxlength="3" value="২৫" placeholder="বয়স অজানা" inputmode="numeric">
+<p class="small" style="margin-top:12px">বয়স বাংলা বা ইংরেজি অঙ্কে লিখুন। ঘর ফাঁকা রাখলে বয়স যাচাই বাকি দেখাবে।</p>
+</form>
+<article class="panel" aria-label="অ্যালার্টের নমুনা">
+<div class="caps"><span class="kicker">BITAC &nbsp; / &nbsp; ০২</span><span class="small">বিজ্ঞপ্তি প্রকাশ ১৩ ডিসেম্বর ২০২৬</span></div>
+<h2>এসিস্ট্যান্ট প্রোগ্রামার</h2>
+<p>বাংলাদেশ শিল্প কারিগরি সহায়তা কেন্দ্র · গ্রেড ৯ · ১টি পদ</p>
+<div id="outcome" aria-live="polite" aria-atomic="true"><div id="verdict" class="verdict"></div><ul class="reasons" id="reasons"></ul></div>
+<p class="small">এখানে শুধু চারটি শর্ত দেখা হচ্ছে। স্বীকৃত ডিগ্রি, অন্যান্য সাধারণ শর্ত ও নিয়োগ পরীক্ষার নিয়ম মূল বিজ্ঞপ্তিতে মিলিয়ে নিন।</p>
+<div class="line"><div><div class="label">আবেদনের শেষ সময় · ঢাকা</div><div class="date">১৪ জানুয়ারি ২০২৭, বিকেল ৫টা</div></div><a href="#reminders" class="cta">সময় বাছুন ↓</a></div>
+<div class="links"><a href="https://bitac.teletalk.com.bd/bitac2026/docs/20261213.pdf#page=1">মূল PDF ↗</a><a href="https://bitac.teletalk.com.bd/bitac2026/">আবেদন পোর্টাল ↗</a></div>
+</article></div>
+<section id="reminders">
+<div class="kicker">02 &nbsp; / &nbsp; REMINDERS</div><h2>কখন মনে করিয়ে দেবে?</h2>
+<div class="grid">
+<div>
+<div class="panel">
+<label for="stage" style="margin-top:0">আবেদন কোন পর্যায়ে</label>
+<select id="stage" autocomplete="off"><option value="open">এখনও আবেদন করিনি</option><option value="sent">ফর্ম জমা দিয়েছি, ফি বাকি</option><option value="paid">ফি দেওয়া শেষ</option></select>
+<div id="when" hidden><label for="submitted">ফর্ম জমার প্রকৃত সময় (ঢাকা)</label>
+<input id="submitted" type="datetime-local" min="2026-12-15T10:00" max="2027-01-14T16:59:59" step="1" autocomplete="off">
+<button style="margin-top:8px" type="button" class="flat" id="sample">উদাহরণ হিসেবে ১০ জানুয়ারি, দুপুর ২টা দিন</button></div>
+<p class="explain">এই বিজ্ঞপ্তিতে সময়মতো জমা দিয়ে User ID পেলে জমার পর ৭২ ঘণ্টার মধ্যে ফি দিতে হবে। এটি সব বিজ্ঞপ্তির নিয়ম নয়। <a href="https://bitac.teletalk.com.bd/bitac2026/docs/20261213.pdf#page=3">পৃষ্ঠা ৩ দেখুন ↗</a></p>
+</div>
+<p class="notice">এটি ৩০ ডিসেম্বর ২০২৬-এ দেখা তথ্যের নমুনা। কোনো লাইভ অনুসন্ধান, বার্তা বা ক্যালেন্ডার সিঙ্ক চালু নেই। আমদানি করা সময় নিজে থেকে বদলাবে না।</p>
+</div>
+<div class="panel">
+<div aria-live="polite"><div id="kind" class="label"></div><div id="due" class="date"></div><div id="hint" class="small"></div></div>
+<div id="times" class="times" role="group" aria-label="কত আগে জানাবে"></div>
+<ul id="timeline" aria-live="polite"></ul>
+<button type="button" id="calendar" disabled>ক্যালেন্ডার ফাইল নিন (.ics)</button>
+<p id="savehint" class="explain">ডাউনলোডের পর নিজের ক্যালেন্ডারে ফাইলটি আমদানি করে অ্যালার্ম দেখে নিন। ক্যালেন্ডারভেদে সব অ্যালার্ম নাও আসতে পারে। অবস্থা বদলালে আগের ইভেন্ট সরিয়ে নিন।</p></div>
+</div>
+</section>
+<section id="references"><div class="kicker">03 &nbsp; / &nbsp; SOURCES</div><h2>মূল নথি ও প্রযুক্তির তথ্যসূত্র</h2>
+<dl><div><dt>বিটাক</dt><dd><a href="https://bitac.teletalk.com.bd/bitac2026/docs/20261213.pdf#page=1">পদ ও যোগ্যতা</a><a href="https://bitac.teletalk.com.bd/bitac2026/docs/20261213.pdf#page=2">বয়স ও শর্ত</a><a href="https://bitac.teletalk.com.bd/bitac2026/docs/20261213.pdf#page=3">সময় ও ফি</a><a href="https://bitac.teletalk.com.bd/bitac2026/">আবেদন পোর্টাল</a><a href="https://alljobs.teletalk.com.bd/jobs/government/746?jobId=15711">Alljobs তালিকা</a></dd></div>
+<div><dt>অন্যান্য উদাহরণ</dt><dd><a href="https://web.comillaboard.gov.bd/asset/uploads/notice/1695294991_IMG_20230921_0001.pdf#page=1">কুমিল্লা শিক্ষা বোর্ড, ২০২৩</a><a href="https://bpsc.gov.bd/pages/static-pages/6ad5e44f3c97e6c4ab675017">বিপিএসসি নন-ক্যাডার</a><a href="https://alljobs.teletalk.com.bd/">Teletalk Alljobs</a></dd></div>
+<div><dt>প্রযুক্তি</dt><dd><a href="https://docs.langchain.com/oss/python/langchain/structured-output">LangChain</a><a href="https://docs.langchain.com/oss/python/langgraph/overview">LangGraph</a><a href="https://developers.cloudflare.com/ai-gateway/">Cloudflare AI Gateway</a><a href="https://github.com/Panniantong/Agent-Reach">Agent Reach</a><a href="https://datatracker.ietf.org/doc/html/rfc5545">iCalendar</a></dd></div>
+</dl></section>
+<footer><a href="architecture.html">← সিস্টেমের নকশা</a><span>ওয়েবপেজটি কোনো নিয়োগদাতা বা আবেদন পোর্টালের অংশ নয়।</span></footer>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const bn = n => n.toLocaleString('bn-BD',{useGrouping:false});
+const timeFmt=new Intl.DateTimeFormat("bn-BD",{timeZone:"Asia/Dhaka",year:"numeric",month:"long",day:"numeric"});
+const show = ms => { const local=new Date(ms+6*3600000),h=local.getUTCHours(),m=local.getUTCMinutes(),s=local.getUTCSeconds();const part=h<5?"রাত":h<6?"ভোর":h<12?"সকাল":h<15?"দুপুর":h<18?"বিকেল":h<20?"সন্ধ্যা":"রাত";return timeFmt.format(ms)+", "+part+" "+bn(h%12||12)+":"+bn(m).padStart(2,"০")+(s?":"+bn(s).padStart(2,"০"):""); };
+function readAge(){ const raw=$("age").value.trim().replace(/[০-৯]/g,c=>String(c.charCodeAt(0)-0x9e6));return /^[0-9]{1,3}$/.test(raw)?Number(raw):NaN; } function profile(){
+  const grade=$("grade").value, degree=$("degree").value, result=$("result").value, age=readAge();
+  const checks=[
+    grade==="10" ? ["×","আপনি গ্রেড ১০ চেয়েছেন। এই পদের গ্রেড ৯।"] : ["✓","গ্রেড ৯ আপনার নির্বাচনের মধ্যে আছে।"],
+    degree==="none" ? ["×","প্রয়োজনীয় স্নাতক (সম্মান) বা সমমানের ডিগ্রি নেই।"] :
+    degree==="unknown" ? ["?","ডিগ্রির বিষয় বা সমমান মিলিয়ে দেখুন।"] : ["✓",degree+" এই পদের গ্রহণযোগ্য বিষয়গুলোর একটি।"],
+    result==="no" ? ["×","অন্তত দ্বিতীয় শ্রেণি বা সমমান প্রয়োজন।"] :
+    result==="unknown" ? ["?","ফল দ্বিতীয় শ্রেণির সমমান কি না যাচাই বাকি।"] : ["✓","আপনার দেওয়া ফল ন্যূনতম শর্ত পূরণ করে।"],
+    !Number.isInteger(age)||age<0||age>125 ? ["?","নির্ধারিত দিনে পূর্ণ বয়স যাচাই বাকি।"] :
+    age<18||age>32 ? ["×","বয়স "+bn(age)+" বছর। সাধারণ সীমা ১৮–৩২ বছরের বাইরে।"] :
+    ["✓","বয়স "+bn(age)+" বছর। সাধারণ সীমা ১৮–৩২ বছরের মধ্যে।"]
+  ];
+  const fail=checks.some(c=>c[0]==="×"),unknown=checks.some(c=>c[0]==="?");
+  $("outcome").dataset.match=fail?"fail":unknown?"unknown":"pass";
+  $("verdict").textContent=fail?"সব শর্ত মেলেনি":unknown?"সম্ভাব্য মিল · যাচাই বাকি":"নির্বাচিত চারটি শর্ত মিলেছে";
+  $("reasons").replaceChildren(...checks.map(([mark,msg])=>{
+    const li=document.createElement("li"); li.dataset.check=mark; li.textContent=msg; return li;
+  }));
+}
+$("profile").addEventListener("submit",e=>e.preventDefault());
+$("profile").addEventListener("input",profile);
+$("profile").addEventListener("reset",()=>setTimeout(profile,0));
+profile();
+
+const hour=3600000, opens=Date.parse("2026-12-15T10:00:00+06:00"), closes=Date.parse("2027-01-14T17:00:00+06:00");
+const offsets={open:[168,72,24,6],sent:[48,24,6,1],paid:[]};
+const selected={open:new Set([168,72,24,6]),sent:new Set([24,6,1]),paid:new Set()};
+const describe=h=>h>=24?bn(h/24)+" দিন আগে":bn(h)+" ঘণ্টা আগে";
+let example=false;
+function reminders(){
+  const stage=$("stage").value, fee=stage==="sent", now=Date.now();
+  const input=$("submitted").value, submission=input?Date.parse(input+"+06:00"):NaN;
+  const end=fee?submission+72*hour:closes;
+  const invalid=fee&&(!Number.isFinite(submission)||submission<opens||submission>=closes);
+  const closed=stage==="paid"||invalid;
+  const preview=fee&&!invalid&&(example||submission>now);
+  const start=fee?Math.max(submission,preview?submission:now):now;
+  $("when").hidden=!fee;
+  $("kind").textContent=stage==="paid"?"আবেদন ও ফি":fee?"ফি দেওয়ার শেষ সময় · ঢাকা":"ফর্ম জমার শেষ সময় · ঢাকা";
+  $("due").textContent=stage==="paid"?"এই দুই কাজ শেষ":invalid?(input?"জমার সময়টি যাচাই করুন":"ফর্ম জমার সময় দিন"):show(end);
+  $("times").replaceChildren();
+  $("timeline").replaceChildren();
+  const upcoming=[];
+  if(!closed && end>start){
+    for(const h of offsets[stage]){
+      const t=end-h*hour;
+      if(t<=start)continue;
+      const label=document.createElement("label"),box=document.createElement("input");
+      box.type="checkbox";box.checked=selected[stage].has(h);box.value=h;
+      box.addEventListener("change",()=>{
+        if(box.checked)selected[stage].add(h);else selected[stage].delete(h);
+        reminders();$("times").querySelector('input[value="'+h+'"]')?.focus({preventScroll:true});
+      });
+      label.append(box,describe(h));$("times").append(label);
+      if(!box.checked)continue;
+      const row=document.createElement("li"),prefix=document.createElement("span");
+      prefix.textContent=describe(h);row.append(prefix,show(t));$("timeline").append(row);
+      upcoming.push(h);
+    }
+  }
+  $("hint").textContent=stage==="paid"?"আবেদন ও ফি দেওয়ার আর কোনো রিমাইন্ডার নেই।":
+    invalid?"১৫ ডিসেম্বর ২০২৬ সকাল ১০টা থেকে ১৪ জানুয়ারি ২০২৭ বিকেল ৫টার আগের সময় দিন।":
+    preview?"শুধু উদাহরণ। ফাইল নিতে জমার প্রকৃত সময় নিজে লিখুন।":
+    end<=start?"সময়সীমা পেরিয়ে গেছে। নতুন বিজ্ঞপ্তি আছে কি না দেখুন।":
+    !$("times").childElementCount?"নির্ধারিত সব সতর্কতার সময় পার হয়েছে। শেষ সময়টি এখনই দেখে নিন।":
+    upcoming.length?"পছন্দের সময়গুলো বেছে নিন। অতীতের সময় বাদ দেওয়া হয়েছে।":"একটি বা একাধিক সময় বেছে নিন।";
+  const available=!closed&&!preview&&upcoming.length>0;
+  $("calendar").disabled=!available;$("savehint").hidden=!available;
+  return available?{stage,end,upcoming}:null;
+}
+$("stage").addEventListener("change",reminders);
+$("submitted").addEventListener("input",()=>{example=false;reminders()});
+$("sample").addEventListener("click",()=>{example=true;$("submitted").value="2027-01-10T14:00:00";reminders()});
+const stamp=t=>new Date(t).toISOString().replace(/[-:]/g,"").replace(/\.\d+Z$/,"Z");
+function fold(line){
+  const enc=new TextEncoder();let bytes=0,out="";
+  for(const char of line){
+    const size=enc.encode(char).length;
+    if(bytes+size>75){out+="\r\n ";bytes=1}
+    out+=char;bytes+=size;
+  }
+  return out;
+}
+function makeCalendar(event){
+  const title="BITAC · এসিস্ট্যান্ট প্রোগ্রামার · "+(event.stage==="open"?"আবেদনের শেষ সময়":"ফি দেওয়ার শেষ সময়");
+  const fields=["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//JobWatch BD//Deadline demo//BN","CALSCALE:GREGORIAN",
+    "BEGIN:VEVENT","UID:bitac-269-02-"+event.stage+"-"+stamp(event.end)+"@jobwatch.invalid","DTSTAMP:"+stamp(Date.now()),
+    "DTSTART:"+stamp(event.end),"SUMMARY:"+title,"DESCRIPTION:মূল নোটিশে সময় যাচাই করুন। এই ইভেন্টটি নিজে থেকে বদলাবে না।",
+    "URL:https://bitac.teletalk.com.bd/bitac2026/","TRANSP:TRANSPARENT"];
+  for(const h of event.upcoming)fields.push("BEGIN:VALARM","ACTION:DISPLAY","DESCRIPTION:"+title+" · "+describe(h),"TRIGGER:-PT"+h+"H","END:VALARM");
+  return [...fields,"END:VEVENT","END:VCALENDAR",""].map(fold).join("\r\n");
+}
+$("calendar").addEventListener("click",()=>{
+  const event=reminders();if(!event)return;
+  const blob=new Blob([makeCalendar(event)],{type:"text/calendar;charset=utf-8"});
+  const a=document.createElement("a");a.href=URL.createObjectURL(blob);
+  a.download="BITAC-02-"+(event.stage==="open"?"application":"fee")+".ics";
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),15000);
+});
+reminders();window.addEventListener("pageshow",()=>{profile();reminders()});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)reminders()});
+</script>
+</body></html>

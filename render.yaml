@@ -1,0 +1,68 @@
+# Render Blueprint for JobWatch BD (Free Tier + Neon/Supabase Free PostgreSQL)
+# Docs: docs/deploy-render.md
+services:
+  - type: web
+    name: jobwatch-bd
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      # Required: paste your Neon.tech or Supabase PostgreSQL connection string in Render
+      - key: DATABASE_URL
+        sync: false
+
+      # Low-memory 512 MB Free tier defaults
+      - key: JOB_SEMANTIC
+        value: "0"
+      - key: JOB_OCR_BACKGROUND
+        value: "1"
+      - key: SYNC_MINUTES
+        value: "30"
+
+      # Hosted AI Gateway (optional: set JOB_AI_PROVIDER=openai with Gemini Flash / Groq free tier)
+      - key: JOB_AI_PROVIDER
+        value: "off"
+      - key: JOB_AI_LIMIT
+        value: "4"
+      - key: JOB_AI_URL
+        sync: false
+      - key: JOB_AI_KEY
+        sync: false
+      - key: JOB_AI_MODEL
+        sync: false
+
+      # Open-Web AI Job Scout (optional: serper, tavily, brave, google_cse)
+      - key: SEARCH_PROVIDER
+        value: "off"
+      - key: SEARCH_API_KEY
+        sync: false
+      - key: SEARCH_DAILY_BUDGET
+        value: "100"
+      - key: AGENT_MAX_PAGES
+        value: "6"
+
+      # Optional one-time Admin promotion (register first, set email, redeploy once, then clear)
+      - key: BOOTSTRAP_ADMIN_EMAIL
+        sync: false
+
+      # Optional external channels (Telegram Bot & SMTP Email)
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_BOT_NAME
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_SECURITY
+        value: "starttls"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      - key: BRIEFING_AI_COPY
+        value: "0"

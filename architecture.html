@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>চাকরির খবর ও রিমাইন্ডার | সিস্টেম আর্কিটেকচার</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@500;600&amp;family=Instrument+Serif&amp;family=Noto+Sans+Bengali:wght@400;500;600&amp;family=Noto+Serif+Bengali:wght@600&amp;display=swap">
+<style>*{box-sizing:border-box}html{scroll-padding:18px}body{--paper:#f5f5f5;--ink:#2d3142;--muted:#4f5d75;--rule:#bfc0c0;--hot:#bf4520;--link:#2e5aa8;--sans:'Geist','Noto Sans Bengali','Nirmala UI',system-ui,sans-serif;--mono:'Geist Mono',Consolas,monospace;--serif:'Instrument Serif','Noto Serif Bengali','Nirmala UI',serif;font:17px/1.7 var(--sans);color:var(--ink);background:var(--paper);margin:0}main{max-width:1104px;margin:auto;padding:24px 40px 64px}header,footer,nav{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{border-bottom:1px solid var(--ink);padding:0 0 16px}nav{gap:24px}a{color:var(--link);text-underline-offset:4px;text-decoration-thickness:1px}a:hover{text-decoration-thickness:2px}a:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible,.diagram-container:focus-visible{outline:3px solid var(--link);outline-offset:3px}a.brand,.brand{font:normal 30px/1.2 var(--serif);color:var(--ink);text-decoration:none}.brand span,.accent{color:var(--hot)}nav a{font-size:15px;text-decoration:none;font-weight:500}.label,.kicker{font:600 12px/1.6 var(--mono);color:var(--muted);letter-spacing:.08em}.kicker{color:var(--hot)}h1,h2,h3,p,figure,dl,dd{margin:0}h1,h2{font-family:var(--serif);font-weight:600;line-height:1.35}h1{font-size:clamp(32px,4.3vw,50px);margin:12px 0}h2{font-size:clamp(26px,3vw,34px);margin:8px 0 16px}h3{font-size:19px;font-weight:600;line-height:1.5}.intro{padding:36px 0 24px}.intro p{color:var(--muted);max-width:850px;font-size:18px}.diagram-container{width:100%;overflow-x:auto}svg{width:100%;min-width:960px;display:block}svg text{text-anchor:middle}.tag{font:600 11px var(--mono);letter-spacing:1px}.node{font:600 19px var(--sans);fill:var(--ink)}.sub{font:400 15px var(--sans);fill:var(--muted)}.legend text{text-anchor:start;fill:var(--muted);font:500 14px var(--sans)}.small,figcaption,footer{font-size:14px;color:var(--muted)}figcaption{border-top:1px solid var(--rule);padding-top:12px}.phone{display:none}section{margin-top:40px;border-top:1px solid var(--ink);padding-top:24px}p+p{margin-top:12px}strong{font-weight:600}.split{display:grid;grid-template-columns:1.1fr 1fr;gap:32px}.split>*{min-width:0}.note{padding:20px 24px;border-left:3px solid var(--hot);background:#ececec}.note h3{margin-bottom:8px}dl>div{display:grid;grid-template-columns:25% 1fr;gap:20px;padding:16px 0;border-top:1px solid var(--rule)}dt{font-weight:600}dd{color:var(--muted)}code{font:500 .84em/1.5 var(--mono);overflow-wrap:anywhere;color:var(--ink)}.cta,button{display:inline-block;color:var(--paper);background:var(--ink);border:none;padding:11px 18px;border-radius:6px;font:500 16px/1.5 var(--sans);cursor:pointer;text-decoration:none}.cta:hover,button:hover{background:var(--link)}footer{padding:20px 0 0;margin-top:36px;border-top:1px solid var(--ink)}@media(max-width:1039px){.phone{display:block;color:var(--muted);font-size:14px}}@media(max-width:760px){main{padding:16px 20px 40px}nav{gap:14px}.split,dl>div{grid-template-columns:1fr;gap:10px}.split{gap:20px}.intro{padding:24px 0 16px}.intro p{font-size:16px}section{margin-top:28px}body{font-size:16px}}@media print{.diagram-container{overflow:visible}svg{min-width:0}main{padding:0;max-width:none}.phone,nav,.cta,button{display:none}body{font-size:11pt;background:white}figure,dl>div,.note{break-inside:avoid}h2,h3{break-after:avoid}section{margin-top:20px}.intro{padding:12px 0}h1{font-size:26pt}h2{font-size:19pt}}</style></head><body>
+<main>
+<header><a class="brand" href="#top" lang="en">JobWatch <span>BD</span></a><nav aria-label="নেভিগেশন"><a href="#sources">উৎস</a><a href="#tech">প্রযুক্তি</a><a href="demo.html#references">তথ্যসূত্র</a><a href="#ops">নির্ভরযোগ্যতা</a><a href="demo.html">ডেমো খুলুন ↗</a></nav></header>
+<div class="intro" id="top"><div class="kicker">SYSTEM ARCHITECTURE &nbsp; / &nbsp; 01</div>
+<h1>বিজ্ঞপ্তি থেকে ব্যক্তিগত চাকরির অ্যালার্ট</h1>
+<p>ধরা যাক আপনি নবম গ্রেডের CSE বা IT পদ খুঁজছেন। এক বিজ্ঞপ্তিতে যত পদই থাকুক, সিস্টেম প্রতিটির শর্ত পড়বে। পছন্দের পদটি পেলে কেন মিলেছে, কোন শর্ত দেখা বাকি আর কবে কী করতে হবে জানাবে।</p></div>
+<figure><span class="phone">পুরো চিত্র দেখতে ডানে স্ক্রল করুন।</span><div class="diagram-container" tabindex="0" aria-label="সিস্টেমের নকশা"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" role="img" aria-labelledby="architecture-title architecture-desc">
+  <title id="architecture-title">বিজ্ঞপ্তি থেকে ব্যক্তিগত চাকরির অ্যালার্ট</title>
+  <desc id="architecture-desc">অফিসিয়াল নোটিশ ও ওয়েব অনুসন্ধান থেকে প্রতি পদের যাচাইকৃত তথ্য নিয়ে প্রোফাইলের শর্ত মেলানো হয় এবং সঠিক সময়ের জন্য বার্তা রাখা হয়।</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+    <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+  </defs>
+  <rect width="100%" height="100%" fill="#f5f5f5"/>
+  <g fill="none" stroke="#4f5d75" stroke-width="1.6" marker-end="url(#arrow)">
+    <line x1="264" y1="72" x2="339" y2="72" stroke="#2e5aa8" marker-end="url(#arrow-link)"/>
+    <line x1="696" y1="72" x2="621" y2="72" stroke="#2e5aa8" marker-end="url(#arrow-link)"/>
+    <line x1="480" y1="120" x2="480" y2="163"/>
+    <line x1="340" y1="196" x2="265" y2="196" stroke-dasharray="4,3" stroke="#2e5aa8" marker-end="url(#arrow-link)"/>
+    <line x1="264" y1="228" x2="339" y2="228" stroke-dasharray="4,3" stroke="#2e5aa8" marker-end="url(#arrow-link)"/>
+    <line x1="620" y1="212" x2="695" y2="212"/>
+    <line x1="696" y1="352" x2="621" y2="352"/>
+    <line x1="264" y1="352" x2="339" y2="352"/>
+    <line x1="480" y1="400" x2="480" y2="443"/>
+  </g>
+  <g>
+    <rect x="24" y="24" width="240" height="96" rx="8" fill="#f5f5f5" stroke="#2e5aa8" stroke-width="1.3"/>
+    <text class="tag" x="144" y="47" fill="#2e5aa8">OFFICIAL</text>
+    <text class="node" x="144" y="75">নিয়োগদাতার নোটিশ</text>
+    <text class="sub" x="144" y="100">BPSC · Teletalk · সংস্থার সাইট</text>
+  </g>
+  <g>
+    <rect x="340" y="24" width="280" height="96" rx="8" fill="#f5f5f5" stroke="#2d3142" stroke-width="1.3"/>
+    <text class="tag" x="480" y="47" fill="#2d3142">01   /   COLLECT</text>
+    <text class="node" x="480" y="75">নতুন ফাইল ও পরিবর্তন</text>
+    <text class="sub" x="480" y="100">সময়সূচি · লিংক · ফাইলের হ্যাশ</text>
+  </g>
+  <g>
+    <rect x="696" y="24" width="240" height="96" rx="8" fill="#f5f5f5" stroke="#2e5aa8" stroke-width="1.3"/>
+    <text class="tag" x="816" y="47" fill="#2e5aa8">DISCOVERY</text>
+    <text class="node" x="816" y="75">Agent Reach</text>
+    <text class="sub" x="816" y="100">বাংলা ও ইংরেজি ওয়েব সার্চ</text>
+  </g>
+  <g>
+    <rect x="24" y="164" width="240" height="96" rx="8" fill="#f5f5f5" stroke="#2e5aa8" stroke-width="1.3" stroke-dasharray="4,3"/>
+    <text class="tag" x="144" y="187" fill="#2e5aa8">OPTIONAL</text>
+    <text class="node" x="144" y="215">AI Gateway</text>
+    <text class="sub" x="144" y="240">জটিল ছক ও দুর্বোধ্য লেখা</text>
+  </g>
+  <g>
+    <rect x="340" y="164" width="280" height="96" rx="8" fill="#f5f5f5" stroke="#2d3142" stroke-width="1.3"/>
+    <text class="tag" x="480" y="187" fill="#2d3142">02   /   EXTRACT</text>
+    <text class="node" x="480" y="215">প্রতিটি পদ আলাদা করা</text>
+    <text class="sub" x="480" y="240">PDF পাঠ · বাংলা OCR · যাচাই</text>
+  </g>
+  <g>
+    <rect x="24" y="304" width="240" height="96" rx="8" fill="#ececec" stroke="#5a6580" stroke-width="1.3"/>
+    <text class="tag" x="144" y="327" fill="#5a6580">PROFILE</text>
+    <text class="node" x="144" y="355">নিজের শর্ত</text>
+    <text class="sub" x="144" y="380">গ্রেড · ডিগ্রি · ফল · বয়স</text>
+  </g>
+  <g>
+    <rect x="340" y="304" width="280" height="96" rx="8" fill="#f1e7e4" stroke="#bf4520" stroke-width="2"/>
+    <text class="tag" x="480" y="327" fill="#2d3142">03   /   MATCH</text>
+    <text class="node" x="480" y="355">শর্ত মিলিয়ে কারণ দেখানো</text>
+    <text class="sub" x="480" y="380">মিলেছে · যাচাই বাকি · মেলেনি</text>
+  </g>
+  <g>
+    <rect x="200" y="444" width="560" height="96" rx="8" fill="#f5f5f5" stroke="#2d3142" stroke-width="1.3"/>
+    <text class="tag" x="480" y="467" fill="#2d3142">04   /   NOTIFY</text>
+    <text class="node" x="480" y="495">ইনবক্স, ইমেইল ও নির্ধারিত রিমাইন্ডার</text>
+    <text class="sub" x="480" y="520">নতুন পদের খবর · সময় বদলালে সংশোধন · জমা দিলে ফি ট্র্যাকিং</text>
+  </g>
+  <g>
+    <rect x="696" y="164" width="240" height="236" rx="8" fill="#ececec" stroke="#4f5d75" stroke-width="1.3"/>
+    <text class="tag" x="816" y="187" fill="#4f5d75">POSTGRESQL</text>
+    <text class="node" x="816" y="216">পদ ও সংস্করণ</text>
+    <text class="sub" x="816" y="242">স্মারক ও পদের কোড</text>
+    <line x1="720" y1="264" x2="912" y2="264" stroke="#bfc0c0"/>
+    <text class="sub" x="816" y="296">মূল পৃষ্ঠা ও প্রমাণ</text>
+    <text class="sub" x="816" y="324">যোগ্যতার শর্ত</text>
+    <text class="sub" x="816" y="352">কার্যকর সময়সীমা</text>
+    <text class="sub" x="816" y="380">সংশোধনের ইতিহাস</text>
+  </g>
+  <g class="legend">
+    <line x1="112" y1="572" x2="148" y2="572" stroke="#2e5aa8" stroke-width="1.6"/>
+    <text x="160" y="577">বাইরের উৎস</text>
+    <line x1="320" y1="572" x2="356" y2="572" stroke="#4f5d75" stroke-width="1.6"/>
+    <text x="368" y="577">ভেতরের কাজ</text>
+    <line x1="516" y1="572" x2="552" y2="572" stroke="#2e5aa8" stroke-width="1.6" stroke-dasharray="4,3"/>
+    <text x="564" y="577">প্রয়োজনে AI</text>
+    <rect x="724" y="564" width="16" height="16" rx="4" fill="#f1e7e4" stroke="#bf4520" stroke-width="1.6"/>
+    <text x="752" y="577">মূল সিদ্ধান্ত</text>
+  </g>
+</svg></div>
+<figcaption>বিজ্ঞপ্তির প্রতিটি সংস্করণ একবার বিশ্লেষণ করে সব প্রোফাইলে মেলানো যায়। মূল ফাইল থাকবে অবজেক্ট স্টোরেজে। ডেটাবেসে থাকবে ফাইলের ঠিকানা, উৎস, পৃষ্ঠা এবং কোন তথ্য কখন বদলেছে।</figcaption></figure>
+<section><div class="kicker">01 &nbsp; / &nbsp; A REAL NOTICE</div>
+<h2>শুধু পদের নাম খুঁজলে যা বাদ পড়ে</h2>
+<div class="split"><div><p>কুমিল্লা শিক্ষা বোর্ডের ২০২৩ সালের বিজ্ঞপ্তির প্রথম পাতায় প্রোগ্রামার ছিল গ্রেড ৬। সহকারী প্রোগ্রামার ও এসিস্টেন্ট মেইনটেন্যান্স ইঞ্জিনিয়ার দুটোই গ্রেড ৯ এবং দুটোর যোগ্যতায় CSE আছে। শুধু “প্রোগ্রামার” লিখে খুঁজলে তৃতীয় পদটি বাদ পড়ত। এটি পুরোনো উদাহরণ।</p>
+<p>প্রোফাইলে দুটি আলাদা পছন্দ দিন। প্রথমটি IT কাজের জন্য। দ্বিতীয়টি এমন সব পদের জন্য যেখানে CSE ডিগ্রি গ্রহণযোগ্য। দ্বিতীয়টির আওতায় অন্য ধরনের কাজও আসতে পারে।</p></div>
+<aside class="note"><h3>বিটাক · এসিস্ট্যান্ট প্রোগ্রামার</h3><p>১টি পদ, গ্রেড ৯। বিজ্ঞপ্তির ১ম পৃষ্ঠায় ডিগ্রি ও ফল, ২য় পৃষ্ঠায় বয়স গণনার তারিখ এবং ৩য় পৃষ্ঠায় জমা ও ফি দেওয়ার নিয়ম আছে।</p><p>একই তারিখে Alljobs-এর সময় ও বিটাকের আবেদন পোর্টালের সময় ভিন্নভাবে দেখা যেতে পারে। সময় অঞ্চল ও মূল নথি মিলিয়ে নিতে হবে।</p><p><a class="cta" href="demo.html">প্রোফাইল বদলে দেখুন →</a></p></aside></div></section>
+<section id="sources"><div class="kicker">02 &nbsp; / &nbsp; COVERAGE</div><h2>কোথায় এবং কত ঘন ঘন খুঁজবে</h2>
+<p>নিচের সময়গুলো পরীক্ষামূলক। প্রতিটি উৎসের অনুমতি, প্রকাশের ধরন ও অনুরোধের সীমা অনুযায়ী বদলাবে।</p>
+<dl>
+<div><dt>সরাসরি নজরদারি<br><span class="label">15–30 MIN</span></dt><dd>শুরুতে বিপিএসসি নন-ক্যাডার, টেলিটক, সংশ্লিষ্ট আবেদন পোর্টাল, মন্ত্রণালয়, দপ্তর ও সরকারি বিশ্ববিদ্যালয়ের ২০–৩০টি নির্বাচিত পাতা। অনুমোদিত ফিড বা API থাকলে আগে সেটি। অন্যথায় উন্মুক্ত পৃষ্ঠার শিরোনাম, লিংক ও সংযুক্তি পরীক্ষা করুন। একই লিংকে PDF বদলালেও ধরতে হবে।</dd></div>
+<div><dt>নতুন উৎসের খোঁজ<br><span class="label">2–6 HOURS</span></dt><dd>Agent Reach দিয়ে বাংলা ও ইংরেজি নাম, “নিয়োগ বিজ্ঞপ্তি”, “সময় বৃদ্ধি”, “স্থগিত”, “শুদ্ধিপত্র” ও প্রতিষ্ঠানের নাম ঘুরিয়ে খুঁজুন। <code>site:gov.bd</code> ছাড়াও <code>edu.bd</code> এবং নিজস্ব ডোমেইন ধরুন। শিরোনামে গ্রেড থাকা বাধ্যতামূলক করলে অনেক PDF বাদ পড়বে। পাওয়া লিংক যাচাই করে নিয়মিত তালিকায় নিন।</dd></div>
+<div><dt>বেসরকারি ও অন্যান্য<br><span class="label">OPT-IN</span></dt><dd>কোম্পানির নিজস্ব ক্যারিয়ার পেজ, অনুমোদিত জব ফিড, Bdjobs বা LinkedIn-এর অনুমতিসাপেক্ষ অ্যালার্ট এবং প্রকাশ্য শেয়ার থেকে সূত্র পাওয়া যেতে পারে। প্রাইভেট পোস্ট, লগইন বা CAPTCHA-নির্ভর পাতা স্বয়ংক্রিয়ভাবে পড়া যাবে ধরে নেবেন না। বেসরকারি পদের জন্য আলাদা প্রোফাইল বানান। গ্রেড না থাকলে সেটি গ্রেড ৯ হবে না।</dd></div>
+<div><dt>বাদ পড়া খুঁজে দেখা<br><span class="label">DAILY</span></dt><dd>প্রতিদিন গত ৭ দিনের পৃষ্ঠা ও সক্রিয় পদের সংশোধনী আবার মেলান। কোনো সাইট বন্ধ থাকলে শেষ সফল সময় পর্যন্ত আরও পেছনে যান। আগের দিনের তুলনায় অস্বাভাবিকভাবে কম ফল, ফাঁকা পাতা, ব্যর্থ ডাউনলোড ও অসম্পূর্ণ PDF হলে অপারেটরকে জানান।</dd></div>
+</dl></section>
+<section id="tech"><div class="kicker">03 &nbsp; / &nbsp; BUILD</div><h2>প্রথম সংস্করণের প্রযুক্তি</h2>
+<div class="split"><div><h3>একটি কোডবেস ও আলাদা ওয়ার্কার</h3><p>Next.js দিয়ে মোবাইলবান্ধব ইনবক্স ও প্রোফাইল। Python FastAPI দিয়ে API। একই ব্যাকএন্ডের আলাদা প্রসেস নির্দিষ্ট সময়ে উৎস পড়বে, ফাইল বিশ্লেষণ করবে ও বার্তা পাঠাবে। PostgreSQL-এ কাজের সারি ও রিমাইন্ডার রেখে শুরু করা যায়। বড় PDF-এর জন্য S3 বা R2।</p></div>
+<div><h3>AI যেখানে কাজে লাগে</h3><p>প্রথমে PDF-এর লেখা ও টেবিল তুলুন। ভাঙা ফন্ট বা স্ক্যান পেলে বাংলা ও ইংরেজি OCR চালান। প্রয়োজনমতো ভিশন মডেলে সংশ্লিষ্ট পৃষ্ঠা দিন। আউটপুটের প্রতিটি জরুরি তথ্যের সঙ্গে পৃষ্ঠার নম্বর ও প্রমাণ রাখুন। অস্পষ্ট ঘরে <code>null</code> দিন।</p></div></div>
+<dl style="margin-top:24px">
+<div><dt>মডেলের উত্তর</dt><dd>সরাসরি মডেল SDK ও Pydantic দিয়ে স্কিমা পরীক্ষা করা যায়। একাধিক মডেলের একীভূত ইন্টারফেস লাগলে LangChain structured output। বৈধ JSON হলেও গ্রেড, তারিখ ও পদের সারি মূল পাতার সঙ্গে মিলিয়ে নিন।</dd></div>
+<div><dt>AI Gateway</dt><dd>Cloudflare AI Gateway দিয়ে খরচ দেখা, অনুরোধের সীমা ও বিকল্প মডেল নির্ধারণ করা যায়। মডেলে শুধু সংশ্লিষ্ট নোটিশ পাঠান। ব্যক্তিগত ফল, জন্মতারিখ ও যোগাযোগের ঠিকানা নিজের সার্ভারেই রাখুন। প্রয়োজন ছাড়া অনুরোধের মূল লেখা লগ করবেন না।</dd></div>
+<div><dt>LangGraph</dt><dd>জটিল ক্ষেত্রে LangGraph দিয়ে OCR-এর পর দ্বিতীয় পাঠ, দুই উৎসের দ্বন্দ্ব যাচাই, মানুষের অনুমোদনের জন্য বিরতি ও পরে সেখান থেকে কাজ চালানো যায়। প্রথমে সরল ওয়ার্কারই যথেষ্ট। কোনো মডেল বন্ধ থাকলেও নির্ধারিত বার্তা পাঠানো চলবে।</dd></div>
+<div><dt>প্রোফাইলের নিয়ম</dt><dd>প্রথমে বাংলা সংখ্যা, ডিগ্রির বানান ও পদের নাম স্বাভাবিক করুন। গ্রেডের সঙ্গে বেতন স্কেলের বছর রাখুন। পদের বিষয় ও বিকল্প ডিগ্রির শর্ত আলাদা রাখুন। একই বিকল্পের বাধ্যতামূলক শর্ত একসঙ্গে মিলতে হবে। বয়স বিজ্ঞপ্তির নির্দিষ্ট দিনের হিসাবে, জেলা বলতে স্থায়ী জেলা নাকি কর্মস্থল তা আলাদা করুন।</dd></div>
+<div><dt>তিনটি ফল</dt><dd><strong>মিলেছে</strong> হলে নির্বাচিত শর্তগুলোর প্রমাণসহ অ্যালার্ট। <strong>যাচাই বাকি</strong> হলে অসম্পূর্ণ তথ্যের তালিকাসহ আলাদা ইনবক্স ও চাইলে তাৎক্ষণিক বার্তা। <strong>মেলেনি</strong> হলে নির্দিষ্ট কারণসহ খুঁজে দেখার সুযোগ। AI-এর মিলের স্কোর শুধু ক্রম সাজাবে। প্রোফাইল বদলালে খোলা পদগুলো আবার মিলবে।</dd></div>
+</dl></section>
+<section><div class="kicker">04 &nbsp; / &nbsp; DATA MODEL</div><h2>একই খবর দুবার এলে বা শর্ত বদলালে</h2>
+<dl>
+<div><dt>উৎস ও প্রমাণ</dt><dd><code>sources → fetch_runs → documents</code><br>উৎসের URL, অনুমোদিত পদ্ধতি, শেষ সফল পাঠ, প্রকাশের সময়, প্রথম দেখার সময়, ফাইলের হ্যাশ ও কপির ঠিকানা। সংগ্রহের সফলতা আর PDF বোঝার সফলতা আলাদা রাখুন।</dd></div>
+<div><dt>বিজ্ঞপ্তি ও পদ</dt><dd><code>circulars → revisions → position_versions</code><br>প্রতিষ্ঠান ও স্মারক নম্বর দিয়ে বিজ্ঞপ্তি চেনা যায়। প্রতি পদের স্থায়ী আইডি রাখুন। পদের কোড, শাখা ও ইউনিট দিয়ে সারি মেলান। একই ফাইলের পুনঃপ্রকাশ থেকে নতুন অ্যালার্ট যাবে না। পরিচয় অস্পষ্ট হলে স্বয়ংক্রিয়ভাবে একত্র করবেন না।</dd></div>
+<div><dt>মিল ও অগ্রগতি</dt><dd><code>profiles → matches → applications</code><br>কোন শর্ত মিলেছে ও কোন তথ্য অজানা তা সংস্করণসহ রাখুন। সেভ করা, জমা দেওয়া, ফি দেওয়া ও বাদ দেওয়ার অবস্থা আলাদা। লগইন বা পেমেন্টের তথ্য না নিয়েই ব্যবহারকারী নিজে জমার সময় জানাতে পারবেন।</dd></div>
+<div><dt>রিমাইন্ডার</dt><dd><code>reminders → outbox → delivery_attempts</code><br>একই ডেটাবেস লেনদেনে মিল ও পাঠানোর কাজ লিখুন। প্রতি ব্যবহারকারী, পদ, ইভেন্ট, সময়, চ্যানেল ও প্রাসঙ্গিক পরিবর্তনের জন্য অনন্য চাবি রাখুন। কর্মী বার্তা পাঠানোর ঠিক আগে বর্তমান সময়সীমা ও আবেদনের অবস্থা আবার পড়বে।</dd></div>
+</dl>
+<div class="note"><h3>সাত দিন, তিন দিন, এক দিন ও ছয় ঘণ্টা আগে</h3><p>ব্যবহারকারী যেগুলো বাছবেন, শুধু সেগুলো রাখুন। দেরিতে বিজ্ঞপ্তি পেলে একবার জরুরি বার্তা দিন এবং ভবিষ্যতের সময়গুলো নিন। সময়সীমা বদলালে পুরোনো কাজ বাতিল করে নতুন সময় দেখান। স্থগিত হলে থামান। আবেদন করলে আবেদনসংক্রান্ত বার্তা বন্ধ হবে, ফি বাকি থাকলে কেবল সেটির বার্তা চলবে।</p>
+<p>ফি যদি জমার সময়ের ওপর নির্ভর করে তবে জমার প্রকৃত সময় লাগবে। নির্দিষ্ট সময় জানা না গেলে তা চেয়ে নিন। তথ্য না পাওয়া পর্যন্ত অনুমান করে সময় বানাবেন না। সার্ভারে UTC রাখুন এবং স্থানীয় ঘড়িতে <code>Asia/Dhaka</code> দেখান।</p></div>
+</section>
+<section id="ops"><div class="kicker">05 &nbsp; / &nbsp; OPERATIONS</div><h2>কতটা কাজে দিচ্ছে, মাপবেন কীভাবে</h2>
+<div class="split"><div><h3>স্বাধীনভাবে নমুনা পরীক্ষা</h3><p>প্রথমে অন্তত ৫০টি পুরোনো বিজ্ঞপ্তি হাতে চিহ্নিত করুন। বহু পদ, স্ক্যান, ভাঙা ফন্ট, পুনঃপ্রকাশ ও সময় পরিবর্তনের উদাহরণ রাখুন। আলাদা কিছু নমুনা চূড়ান্ত পরীক্ষার জন্য রেখে দিন। নির্বাচিত উৎসে প্রতি সপ্তাহে হাতে গোনা প্রাসঙ্গিক পদের কতগুলো সময়মতো এসেছে দেখুন। সিস্টেমের নিজের তালিকা দিয়ে মোট পদের সংখ্যা মাপবেন না।</p></div>
+<div><h3>সতর্কতার চারটি সংকেত</h3><p>শেষ সফল পাঠ কতক্ষণ আগে, কত পদের জরুরি তথ্য যাচাই বাকি, প্রথম দেখা থেকে অ্যালার্ট পেতে ৯৫% ক্ষেত্রে কত সময় লেগেছে এবং কতটি বার্তা ব্যর্থ বা পুনরাবৃত্ত হয়েছে দেখুন। প্রথম প্রকাশের নির্ভরযোগ্য সময় থাকলে সেখান থেকে বিলম্বও আলাদা মাপুন।</p></div></div>
+<dl style="margin-top:24px"><div><dt>সমস্যা হলে</dt><dd>নির্দিষ্ট বিরতি বাড়িয়ে ব্যর্থ কাজ আবার চালান। বারবার ব্যর্থ হলে পর্যালোচনার তালিকায় রাখুন। সার্ভার চালু হলে বাকি কাজ পুনরুদ্ধার করুন। বার্তা সরবরাহকারী অনুরোধ নিয়েছে, ব্যবহারকারী পেয়েছেন এবং পড়েছেন, এই তিনটি অবস্থা আলাদা রাখুন। বিকল্প চ্যানেল আগে অনুমতি নিয়ে ব্যবহার করুন।</dd></div>
+<div><dt>প্রথম রিলিজ</dt><dd>নির্বাচিত সরকারি উৎস, গ্রেড ৯ CSE/IT, যাচাইয়ের তালিকা, ইনবক্স, ইমেইল ও ক্যালেন্ডার। পরে ব্যাংক, স্বায়ত্তশাসিত প্রতিষ্ঠান, বিশ্ববিদ্যালয় ও বেসরকারি নিয়োগের অনুমোদিত উৎস বাড়ান। বিস্তারের আগে কোন পদ কেন বাদ পড়েছে তার হিসাব নিন।</dd></div></dl></section>
+<footer><span>প্রস্তাবিত নকশা · তথ্য দেখা হয়েছে ৩০ ডিসেম্বর ২০২৬ · লাইভ সেবা চালু নেই</span><a href="demo.html#references">নথি ও প্রযুক্তির তথ্যসূত্র ↗</a><a href="#top">শুরুতে ফিরুন ↑</a></footer>
+</main></body></html>

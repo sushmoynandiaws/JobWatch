@@ -1,0 +1,9 @@
+{
+  "name": "jobwatch-ocr",
+  "private": true,
+  "dependencies": {
+    "tesseract.js": "^6.0.1",
+    "@tesseract.js-data/ben": "1.0.0",
+    "@tesseract.js-data/eng": "1.0.0"
+  }
+}

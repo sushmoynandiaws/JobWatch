@@ -1,0 +1,1438 @@
+import React, { useEffect, useState, useRef } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  ArrowRight,
+  Bookmark,
+  Bell,
+  Search,
+  UserRound,
+  CalendarClock,
+  Clock3,
+  SlidersHorizontal,
+  ExternalLink,
+  MapPin,
+  ChevronDown,
+  ChevronRight,
+  ChevronLeft,
+  Settings2,
+  LogOut,
+  ShieldCheck,
+  Inbox,
+  Building2,
+  Landmark,
+  CheckCheck,
+  Trash2,
+  RefreshCw,
+  Check,
+  Globe,
+  Sparkles,
+  Upload,
+  Send,
+} from "lucide-react";
+import "@fontsource-variable/inter";
+import "@fontsource-variable/noto-sans-bengali";
+import "./style.css";
+import {
+  api,
+  browserOn,
+  datetime,
+  dateLabel,
+  isHttpUrl,
+  SAVED_STATUSES,
+  savedStatusLabel,
+  showNotice,
+  subjectLabel,
+  type SavedMeta,
+  type SavedStatus,
+  type State,
+  type Job,
+  type Translate,
+} from "./api";
+import {
+  Auth,
+  CaptureForm,
+  Channels,
+  Modal,
+  Preferences,
+  ReminderForm,
+  ScoutPanel,
+} from "./Forms";
+import { Admin } from "./Admin";
+
+type Panel =
+  | "login"
+  | "signup"
+  | "profile"
+  | "settings"
+  | "account"
+  | "remind"
+  | "detail"
+  | "sources"
+  | "capture"
+  | "scout"
+  | "";
+const readRoute = () => location.hash.slice(1) || "explore";
+function ProvenanceTags({ job, t }: { job: Job; t: Translate }) {
+  const isScout =
+    job.origin_kind === "agent_search" || job.source === "AI Web Scout";
+  const isCaptured =
+    job.origin_kind === "social_capture" || job.source === "Captured Post";
+  const isCommunity =
+    job.origin_kind === "community" || job.source === "Community Verified";
+  const isPersonal = job.scope === "personal";
+  const isUnverified = job.trust === "unverified";
+  if (!isScout && !isCaptured && !isCommunity && !isPersonal && !isUnverified) {
+    return null;
+  }
+  return (
+    <>
+      {isScout && (
+        <span className="tag scout">{t("AI ওয়েব স্কাউট", "AI Web Scout")}</span>
+      )}
+      {isCaptured && (
+        <span className="tag capture">
+          {t("ক্যাপচার করা পোস্ট", "Captured Post")}
+        </span>
+      )}
+      {isCommunity && (
+        <span className="tag verified">
+          {t("কমিউনিটি যাচাইকৃত", "Community Verified")}
+        </span>
+      )}
+      {isPersonal && (
+        <span className="tag personal">{t("ব্যক্তিগত", "Personal")}</span>
+      )}
+      {isUnverified && (
+        <span className="tag caution">{t("অযাচাইকৃত", "Unverified")}</span>
+      )}
+    </>
+  );
+}
+function SavedPipelineDetail({
+  jobId,
+  meta,
+  t,
+  busy,
+  onSave,
+}: {
+  jobId: string;
+  meta?: SavedMeta;
+  t: Translate;
+  busy: boolean;
+  onSave: (status: SavedStatus, note: string) => Promise<void>;
+}) {
+  const [status, setStatus] = useState<SavedStatus>(meta?.status || "saved");
+  const [note, setNote] = useState(meta?.note || "");
+  useEffect(() => {
+    setStatus(meta?.status || "saved");
+    setNote(meta?.note || "");
+  }, [jobId, meta?.status, meta?.note]);
+  return (
+    <div className="subsection">
+      <div className="line flush">
+        <strong>{t("আবেদনের ধাপ", "Application status")}</strong>
+        <select
+          className={"statusSelect st-" + status}
+          aria-label={t("আবেদনের ধাপ", "Application status")}
+          value={status}
+          disabled={busy}
+          onChange={(e) => {
+            const nextStatus = e.target.value as SavedStatus;
+            setStatus(nextStatus);
+            void onSave(nextStatus, note);
+          }}
+        >
+          {SAVED_STATUSES.map((st) => (
+            <option key={st} value={st}>
+              {savedStatusLabel(st, t)}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="noterow">
+        <input
+          aria-label={t("ব্যক্তিগত নোট", "Personal note")}
+          maxLength={240}
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder={t(
+            "ব্যক্তিগত নোট (যেমন: কাগজপত্র তৈরি, পরীক্ষার তারিখ)",
+            "Personal note (e.g. docs ready, exam date)",
+          )}
+        />
+        <button
+          type="button"
+          disabled={busy || note === (meta?.note || "")}
+          onClick={() => void onSave(status, note)}
+        >
+          {t("নোট সেভ", "Save note")}
+        </button>
+      </div>
+    </div>
+  );
+}
+function Requirements({ job, t }: { job: Job; t: Translate }) {
+  const d = job.pdf;
+  const labels: Record<string, string> = {
+    grade: t("গ্রেড", "grade"),
+    location: t("কর্মস্থল", "location"),
+    degree: t("ডিগ্রি বা বিষয়", "degree or major"),
+    cgpa: t("সিজিপিএ", "CGPA"),
+    experience: t("অভিজ্ঞতা", "experience"),
+    ocr: t("স্ক্যান করা লেখা", "scanned text"),
+    role: t("একাধিক পদের আলাদা শর্ত", "role-specific requirements"),
+    semantic: t("AI-এর প্রস্তাবিত বিষয়", "AI topic suggestion"),
+    document: t("মূল বিজ্ঞপ্তির শর্ত", "original notice requirements"),
+    deadline: t("আবেদনের শেষ তারিখ", "application deadline"),
+  };
+  const format = (fields: string[]) =>
+    fields.map((x) => labels[x] || x).join(", ");
+  return (
+    <>
+      {!!job.blocked.length && (
+        <b className="caution">
+          {t("শর্ত মেলেনি", "Requirement not met")} · {format(job.blocked)}
+        </b>
+      )}
+      {!!job.review.length && (
+        <b className="caution">
+          {t("যাচাই করুন", "Check manually")} · {format(job.review)}
+        </b>
+      )}
+      {(d.url || d.status === "error") && (
+        <section className="evidence">
+          <strong>{t("মূল বিজ্ঞপ্তির তথ্য", "Circular evidence")}</strong>
+          {d.status === "evidence" ? (
+            <>
+              <small>
+                {d.method === "HTML"
+                  ? t("নিয়োগের ওয়েবপেজ", "Job listing")
+                  : d.method}
+                {d.page ? " · " + t("পৃষ্ঠা ", "Page ") + d.page : null}
+                {d.gateway === "verified" &&
+                  t(" · AI উদ্ধৃতি যাচাই করা হয়েছে", " · AI quote verified")}
+              </small>
+              {d.ai_fact && <strong>{d.ai_fact}</strong>}
+              <blockquote>{d.quote}</blockquote>
+              {d.method === "OCR" && typeof d.confidence === "number" && (
+                <small>
+                  {t("OCR স্কোর ", "OCR score ")}
+                  {d.confidence}/100 ·{" "}
+                  {t(
+                    "স্ক্যান করা লেখায় ভুল থাকতে পারে।",
+                    "Scanned text may contain errors.",
+                  )}
+                </small>
+              )}
+            </>
+          ) : (
+            <p>
+              {d.conflict
+                ? t(
+                    "গ্রেডে অমিল আছে। মূল বিজ্ঞপ্তি দেখুন।",
+                    "Grade conflict. Check the original.",
+                  )
+                : t(
+                    "এই পদের শর্ত নির্ভরযোগ্যভাবে পড়া যায়নি।",
+                    "Could not verify the requirements for this position.",
+                  )}
+            </p>
+          )}
+          {d.status === "review" && d.methods?.length && (
+            <small>
+              {t("পড়া হয়েছে", "Read with")} · {d.methods.join(" / ")} ·{" "}
+              {t("পদভিত্তিক শর্ত নিশ্চিত নয়", "Role requirements uncertain")}
+            </small>
+          )}
+          {d.multiple_roles && (
+            <small>
+              {t(
+                "একই বিজ্ঞপ্তিতে একাধিক পদ রয়েছে। নিজের পদের শর্ত মিলিয়ে নিন।",
+                "This notice covers multiple roles. Check the requirements for your role.",
+              )}
+            </small>
+          )}
+          {(d.partial || d.unsupported) && (
+            <small className="caution">
+              {t(
+                "সব সংযুক্তি পড়া যায়নি। উৎসে যাচাই করুন।",
+                "Some attachments could not be read. Check the listing.",
+              )}
+            </small>
+          )}
+          {d.truncated && (
+            <small>
+              {t(
+                "শুধু প্রথম ১২ পৃষ্ঠা পড়া হয়েছে।",
+                "Only the first 12 pages were read.",
+              )}
+            </small>
+          )}
+          {isHttpUrl(d.url) && d.url !== job.url && (
+            <a
+              href={
+                d.url! +
+                (d.page && /\.pdf$/i.test(d.url!) ? "#page=" + d.page : "")
+              }
+              target="_blank"
+              rel="noreferrer"
+            >
+              {t("মূল বিজ্ঞপ্তি খুলুন", "Open original circular")} <ExternalLink />
+            </a>
+          )}
+        </section>
+      )}
+    </>
+  );
+}
+function App() {
+  const [bn, lang] = useState(localStorage.getItem("lang") !== "en");
+  const t: Translate = (b, e) => (bn ? b : e);
+  const [s, state] = useState<State>(),
+    [offline, fail] = useState(false),
+    [tab, route] = useState(readRoute);
+  const [panel, open] = useState<Panel>(""),
+    [chosen, select] = useState<Job>(),
+    [pending, next] = useState<Panel>("");
+  const [q, query] = useState(""),
+    [sector, filter] = useState("all"),
+    [page, paginate] = useState(1),
+    [sort, order] = useState("new");
+  const [toast, tell] = useState(""),
+    [busy, lock] = useState(false);
+  const timer = useRef(0),
+    serial = useRef(0),
+    active = useRef<number | undefined>(undefined);
+  function flash(msg: string) {
+    tell(msg);
+    clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => tell(""), 4200);
+  }
+  function go(path: string) {
+    location.hash = path;
+    open("");
+    window.scrollTo({ top: 0 });
+  }
+  const reload = async () => {
+    const n = ++serial.current;
+    try {
+      const data = await api<State>("state");
+      if (n !== serial.current) return;
+      state(data);
+      fail(false);
+      const id = data.user?.id;
+      if (id) {
+        const key = "latest:" + id;
+        const seen = Number(localStorage.getItem(key) || 0),
+          top = data.notices?.[0]?.id || 0;
+        if (active.current === id && top > seen && browserOn(id)) {
+          const fresh = data.notices!.filter((x) => x.id > seen && !x.seen);
+          const selected = fresh.find((x) => x.kind === "reminder") || fresh[0];
+          if (selected)
+            void showNotice(id, selected).catch(() =>
+              flash("Browser blocked notifications"),
+            );
+        }
+        localStorage.setItem(key, String(top));
+      }
+      active.current = id;
+    } catch {
+      fail(true);
+    }
+  };
+  useEffect(() => {
+    const changed = () => {
+      route(readRoute());
+      open("");
+      query("");
+      filter("all");
+      paginate(1);
+    };
+    const message = (e: MessageEvent) => {
+      if (e.data === "inbox") go("inbox");
+    };
+    addEventListener("hashchange", changed);
+    navigator.serviceWorker?.addEventListener("message", message);
+    void reload();
+    const id = setInterval(reload, 7000);
+    return () => {
+      removeEventListener("hashchange", changed);
+      clearInterval(id);
+      navigator.serviceWorker?.removeEventListener("message", message);
+    };
+  }, []);
+  useEffect(() => {
+    document.documentElement.lang = bn ? "bn" : "en";
+    localStorage.setItem("lang", bn ? "bn" : "en");
+  }, [bn]);
+  async function update(
+    path: string,
+    method: string,
+    body?: unknown,
+    msg?: string,
+  ) {
+    if (busy) return false;
+    lock(true);
+    try {
+      await api(path, method, body);
+      await reload();
+      flash(msg || t("পরিবর্তন সেভ হয়েছে", "Changes saved"));
+      return true;
+    } catch (e) {
+      flash((e as Error).message);
+      return false;
+    } finally {
+      lock(false);
+    }
+  }
+  if (!s)
+    return (
+      <div className="loading">
+        <img src="/brand.svg" width="42" alt="JobWatch BD" />
+        {offline ? "Connection failed. Retrying…" : "JobWatch BD"}
+      </div>
+    );
+  const user = s.user,
+    userPlan = user ? s.plans.find((p) => p.id === user.plan) : undefined,
+    hasProfile = !!user?.profile.subjects,
+    notes = s.notices || [],
+    unread = notes.filter((n) => !n.seen).length;
+  const current =
+    ["saved", "inbox", "reminders", "matches"].includes(tab) && user
+      ? tab
+      : tab === "admin" && user?.admin
+        ? "admin"
+        : "explore";
+  const selected = s.jobs.find((j) => j.id === chosen?.id) || chosen;
+  const upcoming = s.reminders?.filter((r) => r.status === "pending") || [],
+    matched = s.jobs.filter((j) => j.reasons.length && !j.blocked.length);
+  const all =
+    current === "saved"
+      ? s.jobs.filter((j) => s.saved?.includes(j.id))
+      : current === "matches"
+        ? matched
+        : s.jobs;
+  const showing = all.filter(
+    (j) =>
+      (sector === "all" || j.sector === sector) &&
+      [
+        j.title,
+        j.org,
+        j.location,
+        j.info,
+        j.grade ? "grade " + j.grade : "",
+        j.pdf.status === "evidence" ? j.pdf.quote : "",
+      ]
+        .join(" ")
+        .toLowerCase()
+        .normalize()
+        .includes(q.trim().toLowerCase().normalize()),
+  );
+  showing.sort((a, b) =>
+    sort === "soon"
+      ? a.deadline.localeCompare(b.deadline)
+      : (current === "matches"
+          ? Number(!!a.review.length) - Number(!!b.review.length)
+          : 0) ||
+        b.first_seen - a.first_seen ||
+        Number(!!b.grade) - Number(!!a.grade) ||
+        a.title.localeCompare(b.title),
+  );
+  const pages = Math.max(1, Math.ceil(showing.length / 12)),
+    index = Math.min(page, pages);
+  const checked = Math.max(...s.sources.map((x) => x.success || 0), 0);
+  function requireAuth(target: Panel) {
+    if (user) open(target);
+    else {
+      next(target);
+      open("signup");
+    }
+  }
+  function nav(path: string) {
+    if (path !== "explore" && !user) {
+      history.replaceState(null, "", "#" + path);
+      route(path);
+      next("");
+      open("login");
+    } else go(path);
+  }
+  function detail(j: Job) {
+    select(j);
+    open("detail");
+  }
+  function remind(j: Job) {
+    select(j);
+    requireAuth("remind");
+  }
+  const save = (j: Job) =>
+    user ? void update("save/" + j.id, "POST") : requireAuth("detail");
+  const updateSavedStatus = async (
+    jobId: string,
+    status: SavedStatus,
+    note?: string,
+  ) => {
+    const body = note !== undefined ? { status, note } : { status };
+    const message =
+      status === "applied" || status === "dismissed"
+        ? t(
+            "আবেদনের ধাপ আপডেট হয়েছে — স্বয়ংক্রিয় রিমাইন্ডার বন্ধ হয়েছে",
+            "Status updated — auto-reminders cleared",
+          )
+        : t("আবেদনের ধাপ আপডেট হয়েছে", "Application status updated");
+    await update("saved/" + jobId, "PUT", body, message);
+  };
+  const deletePersonalJob = async (j: Job) => {
+    if (
+      !confirm(
+        t(
+          "এই ব্যক্তিগত পোস্টটি মুছে ফেলবেন?",
+          "Delete this personal captured post?",
+        ),
+      )
+    )
+      return;
+    const ok = await update(
+      "jobs/" + j.id,
+      "DELETE",
+      undefined,
+      t("ব্যক্তিগত পোস্ট মুছে ফেলা হয়েছে", "Personal post deleted"),
+    );
+    if (ok && selected?.id === j.id) open("");
+  };
+  const sendBriefingNow = () =>
+    void update(
+      "briefing/now",
+      "POST",
+      undefined,
+      t("স্মার্ট ব্রিফিং ইনবক্সে পাঠানো হয়েছে", "Smart briefing sent to inbox"),
+    );
+  const due = (j: Job) =>
+    j.closes ? datetime(j.closes) : dateLabel(j.deadline);
+  const props = { s, t, reload, done: () => open("") };
+  const ProfileButton = () => (
+    <button className="primary" onClick={() => requireAuth("profile")}>
+      <SlidersHorizontal />
+      {hasProfile
+        ? t("পছন্দ বদলান", "Edit preferences")
+        : t("পছন্দ সেট করুন", "Set preferences")}
+    </button>
+  );
+  const empty = (label: string) => (
+    <div className="empty">
+      <Inbox />
+      <h3>{label}</h3>
+      <button
+        onClick={() => {
+          query("");
+          filter("all");
+          go("explore");
+        }}
+      >
+        {t("সব চাকরি দেখুন", "Browse jobs")}
+      </button>
+    </div>
+  );
+  const reminderRow = (r: (typeof upcoming)[number]) => (
+    <div key={r.id} className="line reminder">
+      <div>
+        <strong>{r.title}</strong>
+        <small>{r.org}</small>
+        <div className="meta">
+          <small className="green">
+            {datetime(r.due)} ·{" "}
+            {r.status === "sent"
+              ? t("ইনবক্সে পাঠানো", "Added to inbox")
+              : r.status === "pending"
+                ? t("নির্ধারিত", "Scheduled")
+                : r.status === "cancelled"
+                  ? t("বাতিল", "Cancelled")
+                  : r.status === "expired"
+                    ? t("মেয়াদোত্তীর্ণ", "Expired")
+                    : r.status}
+          </small>
+          {r.origin === "auto" && (
+            <span className="tag auto">
+              {t("স্বয়ংক্রিয়", "Auto")}
+              {r.nudge_stage ? " · " + r.nudge_stage : ""}
+            </span>
+          )}
+        </div>
+      </div>
+      {r.status === "pending" && (
+        <button
+          className="icon"
+          aria-label="Cancel reminder"
+          onClick={() => {
+            if (confirm(t("রিমাইন্ডারটি বাতিল করবেন?", "Cancel this reminder?")))
+              void update("reminders/" + r.id, "DELETE");
+          }}
+        >
+          <Trash2 />
+        </button>
+      )}
+    </div>
+  );
+  const tabs = [
+    ["explore", t("চাকরি খুঁজুন", "Explore")],
+    ["matches", t("আমার মিল", "Matches")],
+    ["saved", t("সেভ করা", "Saved")],
+    ["reminders", t("রিমাইন্ডার", "Reminders")],
+  ];
+  return (
+    <>
+      <header>
+        <div className="wrap header">
+          <a href="#explore" className="logo" onClick={() => open("")}>
+            <img src="/brand.svg" width="36" height="36" alt="" />
+            <span>
+              Job<b>Watch</b>
+            </span>
+            <sup>BD</sup>
+          </a>
+          <nav>
+            {tabs.map(([id, label]) => (
+              <button
+                key={id}
+                aria-current={current === id ? "page" : undefined}
+                onClick={() => nav(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+          <div className="actions">
+            <button className="locale" onClick={() => lang(!bn)}>
+              <Globe />
+              {bn ? "EN" : "বাংলা"}
+            </button>
+            {user ? (
+              <>
+                <button
+                  className="icon"
+                  aria-label="Inbox"
+                  onClick={() => go("inbox")}
+                >
+                  <Bell />
+                  {!!unread && <i />}
+                </button>
+                <button
+                  className="avatar"
+                  aria-label="Account"
+                  onClick={() => open("account")}
+                >
+                  {user.name[0].toUpperCase()}
+                </button>
+              </>
+            ) : (
+              <button
+                className="primary sign"
+                onClick={() => {
+                  next("");
+                  open("login");
+                }}
+              >
+                {t("লগইন", "Sign in")}
+                <ArrowRight />
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+      {offline && (
+        <div className="warning">
+          {t(
+            "সার্ভারের সংযোগ বিচ্ছিন্ন। আবার চেষ্টা চলছে।",
+            "Offline. Reconnecting…",
+          )}
+        </div>
+      )}
+      {current === "admin" ? (
+        <Admin state={s} update={update} t={t} />
+      ) : (
+        <>
+          {["explore", "matches", "saved"].includes(current) && (
+            <section className="intro">
+              <div className="wrap">
+                <button className="signal" onClick={() => open("sources")}>
+                  <i />
+                  {s.syncing
+                    ? t("উৎস যাচাই চলছে", "Checking sources")
+                    : s.jobs.length + t("টি খোলা পদ", " open positions")}{" "}
+                  <span>·</span> {s.sources.length + t("টি ফিড", " feeds")}{" "}
+                  <ChevronRight />
+                </button>
+                <h1>
+                  {current === "matches"
+                    ? t("আপনার পছন্দের চাকরি", "Your job matches")
+                    : current === "saved"
+                      ? t("সেভ করা চাকরি", "Saved positions")
+                      : t(
+                          "আপনার পছন্দের চাকরি খুঁজুন",
+                          "Find your next job in Bangladesh",
+                        )}
+                </h1>
+                <p>
+                  {current === "matches"
+                    ? t(
+                        "পছন্দের সঙ্গে মিল দেখানো হয়েছে। যোগ্যতার শর্ত মূল বিজ্ঞপ্তিতে দেখুন।",
+                        "These are interest matches. Verify eligibility in the original notice.",
+                      )
+                    : t(
+                        "সব বিষয়ের সরকারি ও বেসরকারি চাকরি দেখুন। নতুন মিল আর আবেদনের শেষ সময়ের খবর পান।",
+                        "Explore government and private jobs across all subjects. Get alerts for new matches and deadlines.",
+                      )}
+                </p>
+                <div className="searchbar">
+                  <Search />
+                  <input
+                    type="search"
+                    placeholder={t(
+                      "পদ, বিষয়, প্রতিষ্ঠান বা জেলা",
+                      "Role, subject, employer or district",
+                    )}
+                    aria-label="Search jobs"
+                    value={q}
+                    onChange={(e) => {
+                      query(e.target.value);
+                      paginate(1);
+                    }}
+                  />
+                  <select
+                    aria-label="Sector"
+                    value={sector}
+                    onChange={(e) => {
+                      filter(e.target.value);
+                      paginate(1);
+                    }}
+                  >
+                    <option value="all">{t("সব চাকরি", "All sectors")}</option>
+                    <option value="govt">{t("সরকারি", "Government")}</option>
+                    <option value="private">
+                      {t("বেসরকারি", "Non-government")}
+                    </option>
+                  </select>
+                  <ProfileButton />
+                </div>
+              </div>
+            </section>
+          )}
+          <main className="wrap grid">
+            <div className="main">
+              {current === "inbox" ? (
+                <>
+                  <div className="sectionhead">
+                    <h2>
+                      {t("ইনবক্স", "Inbox")} <em>{unread}</em>
+                    </h2>
+                    <div className="headactions">
+                      {userPlan?.briefings && (
+                        <button
+                          className="soft"
+                          disabled={busy}
+                          onClick={sendBriefingNow}
+                        >
+                          <Send />
+                          {t("এখনই ব্রিফিং পাঠান", "Send briefing now")}
+                        </button>
+                      )}
+                      <button
+                        disabled={!unread}
+                        onClick={() => update("read", "POST")}
+                      >
+                        <CheckCheck />
+                        {t("সব পড়েছি", "Mark all read")}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="panel list">
+                    {!notes.length &&
+                      empty(t("এখনও কোনো বার্তা নেই", "No notifications yet"))}
+                    {notes.map((n) => {
+                      const j = s.jobs.find((v) => v.id === n.job_id);
+                      return (
+                        <div
+                          className={"notice " + (n.seen ? "" : "new")}
+                          key={n.id}
+                        >
+                          <small>
+                            {n.kind} · {datetime(n.created)}
+                          </small>
+                          <h3>{n.title}</h3>
+                          <p>
+                            {n.body
+                              .split("\n")
+                              .filter(
+                                (x) => !x.startsWith("https:") && x !== n.title,
+                              )
+                              .join(" ")}
+                          </p>
+                          <small>
+                            {Object.entries(n.delivery)
+                              .map(([k, v]) => k + " · " + v)
+                              .join(" / ")}
+                          </small>
+                          {j && (
+                            <button className="link" onClick={() => detail(j)}>
+                              {t("বিজ্ঞপ্তি দেখুন", "View position")}
+                              <ChevronRight />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              ) : current === "reminders" ? (
+                <>
+                  <div className="sectionhead">
+                    <h2>
+                      {t("রিমাইন্ডার", "Reminders")} <em>{upcoming.length}</em>
+                    </h2>
+                    <div className="headactions">
+                      <small>Asia/Dhaka</small>
+                      {userPlan?.briefings && (
+                        <button
+                          className="soft"
+                          disabled={busy}
+                          onClick={sendBriefingNow}
+                        >
+                          <Send />
+                          {t("এখনই ব্রিফিং পাঠান", "Send briefing now")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="panel">
+                    {!s.reminders?.length &&
+                      empty(t("এখনও রিমাইন্ডার সেট করেননি", "No reminders yet"))}
+                    {upcoming.map(reminderRow)}
+                    {s.reminders?.some((r) => r.status !== "pending") && (
+                      <h3 className="history">
+                        {t("আগের রিমাইন্ডার", "History")}
+                      </h3>
+                    )}
+                    {s.reminders
+                      ?.filter((r) => r.status !== "pending")
+                      .reverse()
+                      .map(reminderRow)}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="sectionhead">
+                    <h2>
+                      {q
+                        ? t("সার্চের ফল", "Search results")
+                        : current === "matches"
+                          ? t("মিলে যাওয়া পদ", "Matches")
+                          : current === "saved"
+                            ? t("আমার তালিকা", "Saved jobs")
+                            : t("চাকরির বিজ্ঞপ্তি", "Job openings")}{" "}
+                      <em>{showing.length}</em>
+                    </h2>
+                    <div className="headactions">
+                      {current === "saved" && (
+                        <button
+                          className="soft compact"
+                          onClick={() => requireAuth("capture")}
+                        >
+                          <Upload />
+                          {t("পোস্ট যুক্ত করুন", "Capture post")}
+                        </button>
+                      )}
+                      {current === "explore" && (
+                        <button
+                          className="soft compact"
+                          onClick={() => requireAuth("scout")}
+                        >
+                          <Sparkles />
+                          {t("AI জব স্কাউট", "AI Job Scout")}
+                        </button>
+                      )}
+                      <label className="sort">
+                        <select
+                          aria-label="Sort"
+                          value={sort}
+                          onChange={(e) => {
+                            order(e.target.value);
+                            paginate(1);
+                          }}
+                        >
+                          <option value="new">
+                            {t("নতুন আগে", "Recently found")}
+                          </option>
+                          <option value="soon">
+                            {t("শেষ সময় আগে", "Closing soon")}
+                          </option>
+                        </select>
+                        <ChevronDown />
+                      </label>
+                    </div>
+                  </div>
+                  <div className="panel list">
+                    {!showing.length &&
+                      (current === "matches" && !hasProfile ? (
+                        <div className="empty">
+                          <h3>
+                            {t(
+                              "আগে চাকরির পছন্দ সেট করুন",
+                              "Set your preferences to find matches",
+                            )}
+                          </h3>
+                          <ProfileButton />
+                        </div>
+                      ) : (
+                        empty(
+                          s.syncing
+                            ? t("চাকরি সংগ্রহ চলছে", "Scanning job boards")
+                            : t("কোনো পদ পাওয়া যায়নি", "No positions found"),
+                        )
+                      ))}
+                    {showing.slice(12 * (index - 1), 12 * index).map((j) => {
+                      const kept = s.saved?.includes(j.id);
+                      const savedStatus: SavedStatus =
+                        s.saved_meta?.[j.id]?.status || "saved";
+                      return (
+                        <article key={j.id} className="job">
+                          <div className={"stamp " + j.sector}>
+                            {j.sector === "govt" ? <Landmark /> : <Building2 />}
+                          </div>
+                          <div className="summary">
+                            <button
+                              className="jobTitle"
+                              onClick={() => detail(j)}
+                            >
+                              {j.title}
+                            </button>
+                            <p>{j.org}</p>
+                            <div className="meta">
+                              <span className="category">
+                                {j.sector === "govt"
+                                  ? t("সরকারি", "Government")
+                                  : t("বেসরকারি", "Non-govt")}
+                              </span>
+                              <ProvenanceTags job={j} t={t} />
+                              {!!j.grade && (
+                                <b>
+                                  {t("গ্রেড ", "Grade ")}
+                                  {j.grade}
+                                </b>
+                              )}
+                              {j.pdf.status === "evidence" && (
+                                <span className="green">
+                                  {j.pdf.method === "HTML"
+                                    ? t("যোগ্যতা দেখুন", "Requirements")
+                                    : j.pdf.page
+                                      ? j.pdf.method +
+                                        " · " +
+                                        t("পৃষ্ঠা ", "p. ") +
+                                        j.pdf.page
+                                      : j.pdf.method}
+                                </span>
+                              )}
+                              {!!j.review.length && !j.blocked.length && (
+                                <span className="caution">
+                                  {t("যাচাই বাকি", "Needs review")}
+                                </span>
+                              )}
+                              {j.location && (
+                                <span>
+                                  <MapPin />
+                                  {j.location}
+                                </span>
+                              )}
+                              <span>
+                                <Clock3 />
+                                {dateLabel(j.deadline)}
+                              </span>
+                            </div>
+                            {current === "saved" && user && (
+                              <div className="statusRow">
+                                <label className="statusLabel">
+                                  <span>{t("ধাপ", "Stage")}</span>
+                                  <select
+                                    className={
+                                      "statusSelect st-" + savedStatus
+                                    }
+                                    aria-label={t(
+                                      "আবেদনের ধাপ",
+                                      "Application status",
+                                    )}
+                                    value={savedStatus}
+                                    disabled={busy}
+                                    onChange={(e) =>
+                                      void updateSavedStatus(
+                                        j.id,
+                                        e.target.value as SavedStatus,
+                                        s.saved_meta?.[j.id]?.note,
+                                      )
+                                    }
+                                  >
+                                    {SAVED_STATUSES.map((st) => (
+                                      <option key={st} value={st}>
+                                        {savedStatusLabel(st, t)}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                              </div>
+                            )}
+                          </div>
+                          <div className="jobactions">
+                            <button
+                              className="icon"
+                              aria-pressed={!!kept}
+                              aria-label="Save job"
+                              onClick={() => {
+                                select(j);
+                                save(j);
+                              }}
+                            >
+                              <Bookmark fill={kept ? "currentColor" : "none"} />
+                            </button>
+                            <button
+                              className="icon"
+                              aria-label="Set reminder"
+                              aria-pressed={upcoming.some(
+                                (r) => r.job_id === j.id,
+                              )}
+                              onClick={() => remind(j)}
+                            >
+                              <CalendarClock />
+                            </button>
+                            {j.scope === "personal" && (
+                              <button
+                                className="icon"
+                                aria-label={t(
+                                  "ব্যক্তিগত পোস্ট মুছুন",
+                                  "Delete personal post",
+                                )}
+                                disabled={busy}
+                                onClick={() => void deletePersonalJob(j)}
+                              >
+                                <Trash2 />
+                              </button>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                  {pages > 1 && (
+                    <div className="pagination">
+                      <button
+                        disabled={index === 1}
+                        aria-label="Previous"
+                        onClick={() => {
+                          paginate(index - 1);
+                          window.scrollTo(0, 200);
+                        }}
+                      >
+                        <ChevronLeft />
+                      </button>
+                      {index} / {pages}
+                      <button
+                        aria-label="Next"
+                        disabled={index === pages}
+                        onClick={() => {
+                          paginate(index + 1);
+                          window.scrollTo(0, 200);
+                        }}
+                      >
+                        <ChevronRight />
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+            <aside className="stack">
+              <section className="panel profile">
+                <div className="heading">
+                  <div className="stamp">
+                    <UserRound />
+                  </div>
+                  <h3>{t("আমার প্রোফাইল", "My profile")}</h3>
+                </div>
+                {hasProfile ? (
+                  <>
+                    <p>
+                      {user!.profile.subjects
+                        .map((g) => subjectLabel(g, t))
+                        .join(", ") || t("সব বিষয়", "All subjects")}{" "}
+                      {user!.profile.grade && user!.profile.sector !== "private"
+                        ? t(" · গ্রেড ", " · Grade ") + user!.profile.grade
+                        : ""}
+                    </p>
+                    <button className="link" onClick={() => go("matches")}>
+                      {matched.length}
+                      {t("টি মিল", " matches")} <ArrowRight />
+                    </button>
+                  </>
+                ) : (
+                  <p>
+                    {t(
+                      "বিষয়, গ্রেড আর কর্মস্থল বেছে নিন। মিললে ইনবক্সে খবর পাবেন।",
+                      "Select your field, grade and location to receive matches in your inbox.",
+                    )}
+                  </p>
+                )}
+                <button className="soft" onClick={() => requireAuth("profile")}>
+                  {user
+                    ? t("প্রোফাইল সম্পাদনা", "Edit profile")
+                    : t("ফ্রি অ্যাকাউন্ট খুলুন", "Create free account")}
+                  <ArrowRight />
+                </button>
+              </section>
+              <section className="panel">
+                <div className="heading">
+                  <CalendarClock className="green" />
+                  <h3>{t("আসন্ন রিমাইন্ডার", "Upcoming reminders")}</h3>
+                </div>
+                {upcoming.length ? (
+                  upcoming.slice(0, 3).map(reminderRow)
+                ) : (
+                  <p>
+                    {t(
+                      "চাকরির পাশে ক্যালেন্ডারে চাপ দিয়ে রিমাইন্ডার যোগ করুন।",
+                      "Use the calendar beside a role to schedule a reminder.",
+                    )}
+                  </p>
+                )}
+                <button
+                  className="link"
+                  onClick={() => requireAuth("settings")}
+                >
+                  <Settings2 />
+                  {t("নোটিফিকেশন সেটিংস", "Notification settings")}
+                </button>
+              </section>
+              <section className="panel tools">
+                <div className="heading">
+                  <div className="stamp">
+                    <Sparkles />
+                  </div>
+                  <h3>{t("AI স্কাউট ও ক্যাপচার", "AI Scout & capture")}</h3>
+                </div>
+                <p>
+                  {t(
+                    "ওয়েব ও পাবলিক সোশ্যাল পোস্ট থেকে চাকরি খুঁজুন বা ফেসবুক পোস্ট যুক্ত করুন।",
+                    "Discover openings across the web or save a Facebook or social post via screenshot or text.",
+                  )}
+                </p>
+                <div className="toolbuttons">
+                  <button className="soft" onClick={() => requireAuth("scout")}>
+                    <Sparkles />
+                    {t("AI জব স্কাউট", "AI Job Scout")}
+                    {!!s.watches?.length && (
+                      <span className="pillcount">{s.watches.length}</span>
+                    )}
+                  </button>
+                  <button onClick={() => requireAuth("capture")}>
+                    <Upload />
+                    {t("ফেসবুক বা পোস্ট যুক্ত করুন", "Capture FB / Social Post")}
+                  </button>
+                </div>
+              </section>
+              <button className="plain status" onClick={() => open("sources")}>
+                <RefreshCw />
+                <span>
+                  {checked
+                    ? t("সর্বশেষ আপডেট", "Last refreshed") +
+                      " · " +
+                      datetime(checked)
+                    : t("উৎসগুলো দেখুন", "View sources")}
+                </span>
+              </button>
+            </aside>
+          </main>
+        </>
+      )}
+      {panel && (
+        <Modal close={() => open("")}>
+          {(panel === "login" || panel === "signup") && (
+            <Auth
+              {...props}
+              register={panel === "signup"}
+              done={() => {
+                open(pending);
+                next("");
+              }}
+            />
+          )}
+          {panel === "profile" && user && (
+            <Preferences
+              {...props}
+              done={() => {
+                filter("all");
+                query("");
+                go("matches");
+              }}
+            />
+          )}
+          {panel === "settings" && user && (
+            <Channels {...props} done={() => go("inbox")} />
+          )}
+          {panel === "remind" && selected && user && (
+            <ReminderForm
+              {...props}
+              job={selected}
+              done={() => {
+                open("");
+                flash(t("রিমাইন্ডার সেভ হয়েছে", "Reminder scheduled"));
+              }}
+            />
+          )}
+          {panel === "capture" && user && (
+            <CaptureForm {...props} onViewSaved={() => go("saved")} />
+          )}
+          {panel === "scout" && user && <ScoutPanel {...props} />}
+          {panel === "detail" && selected && (
+            <div className="form">
+              <div className="meta">
+                <span className="green">{selected.source}</span>
+                <ProvenanceTags job={selected} t={t} />
+              </div>
+              <h2 id="modal-heading">{selected.title}</h2>
+              <h3>{selected.org}</h3>
+              {selected.reasons.length > 0 && !selected.blocked.length && (
+                <div className="matchline">
+                  <Check />{" "}
+                  {selected.reasons.map((g) => subjectLabel(g, t)).join(" · ")}
+                </div>
+              )}
+              {selected.location && (
+                <span>
+                  <MapPin />
+                  {selected.location}
+                </span>
+              )}
+              {selected.grade && (
+                <b>
+                  {t("গ্রেড ", "Grade ")}
+                  {selected.grade}
+                </b>
+              )}
+              <p>{selected.info}</p>
+              <Requirements job={selected} t={t} />
+              {selected.raw_excerpt && (
+                <section className="excerptbox">
+                  <strong>{t("সংরক্ষিত মূল লেখা", "Captured excerpt")}</strong>
+                  <blockquote>{selected.raw_excerpt}</blockquote>
+                </section>
+              )}
+              <div>
+                <strong>
+                  {t("আবেদনের শেষ সময়", "Deadline")} · {due(selected)}
+                </strong>
+                <small>
+                  {t(
+                    "আবেদনের আগে নিয়োগদাতার মূল বিজ্ঞপ্তিতে সময় ও যোগ্যতা যাচাই করুন।",
+                    "Confirm the deadline and eligibility with the employer before applying.",
+                  )}
+                </small>
+              </div>
+              {isHttpUrl(selected.url) ? (
+                <a
+                  className="primary external"
+                  href={selected.url}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {t("উৎসে বিজ্ঞপ্তি দেখুন", "View source listing")}
+                  <ExternalLink />
+                </a>
+              ) : (
+                <small>
+                  {t(
+                    "এই ব্যক্তিগত পোস্টে কোনো ওয়েব লিংক যুক্ত নেই।",
+                    "No external web link attached to this personal capture.",
+                  )}
+                </small>
+              )}
+              <div className="cols">
+                <button onClick={() => save(selected)}>
+                  <Bookmark />
+                  {s.saved?.includes(selected.id)
+                    ? t("সেভ করা", "Saved")
+                    : t("সেভ করুন", "Save job")}
+                </button>
+                <button onClick={() => remind(selected)}>
+                  <CalendarClock />
+                  {t("রিমাইন্ডার", "Remind me")}
+                </button>
+              </div>
+              {user && s.saved?.includes(selected.id) && (
+                <SavedPipelineDetail
+                  jobId={selected.id}
+                  meta={s.saved_meta?.[selected.id]}
+                  t={t}
+                  busy={busy}
+                  onSave={(st, note) => updateSavedStatus(selected.id, st, note)}
+                />
+              )}
+              {selected.scope === "personal" && (
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={busy}
+                  onClick={() => void deletePersonalJob(selected)}
+                >
+                  <Trash2 />
+                  {t("ব্যক্তিগত পোস্ট মুছুন", "Delete personal post")}
+                </button>
+              )}
+            </div>
+          )}
+          {panel === "sources" && (
+            <div className="form">
+              <h2 id="modal-heading">{t("চাকরির উৎস", "Job sources")}</h2>
+              <p>
+                {t(
+                  "প্রতি " +
+                    s.minutes +
+                    " মিনিটে এই ফিডগুলো দেখা হয়। সব নিয়োগদাতার সব পদ এখানে নাও থাকতে পারে।",
+                  "These feeds are checked every " +
+                    s.minutes +
+                    " minutes. Coverage is limited to readable listings.",
+                )}
+              </p>
+              <section className="evidence">
+                <strong>{t("বিজ্ঞপ্তি বিশ্লেষণ", "Circular analysis")}</strong>
+                <span>
+                  {t("লোকাল AI", "Local AI")} · {s.ai.indexed}/{s.jobs.length}
+                </span>
+                <span>
+                  {t("সংযুক্তি খোঁজা হয়েছে", "Checked for attachments")} ·{" "}
+                  {s.jobs.filter((j) => j.pdf.status).length}/{s.jobs.length}
+                </span>
+                <span>
+                  {t("সংযুক্তি পড়া হয়েছে", "Listings with attachments read")} ·{" "}
+                  {s.jobs.filter((j) => j.pdf.methods?.length).length}
+                </span>
+                <span>
+                  {t("মূল তথ্য পাওয়া গেছে", "Excerpts found")} ·{" "}
+                  {["PDF", "OCR", "HTML"]
+                    .map(
+                      (k) =>
+                        k +
+                        " " +
+                        s.jobs.filter(
+                          (j) =>
+                            j.pdf.status === "evidence" && j.pdf.method === k,
+                        ).length,
+                    )
+                    .join(" / ")}
+                </span>
+                <span>
+                  {t("যাচাই বাকি বা পড়া যায়নি", "Review or unreadable")} ·{" "}
+                  {
+                    s.jobs.filter(
+                      (j) =>
+                        j.pdf.status === "review" || j.pdf.status === "error",
+                    ).length
+                  }
+                </span>
+                <span>
+                  AI Gateway ·{" "}
+                  {s.ai.gateway === "off"
+                    ? t("বন্ধ", "Off")
+                    : s.ai.gateway === "local"
+                      ? t("লোকাল Qwen", "Local Qwen")
+                      : s.ai.gateway}
+                </span>
+                <span>
+                  {t(
+                    "মূল লেখার সঙ্গে মেলা AI উদ্ধৃতি",
+                    "AI quotes matched to source",
+                  )}{" "}
+                  ·{" "}
+                  {
+                    s.jobs.filter(
+                      (j) =>
+                        j.pdf.status === "evidence" &&
+                        j.pdf.gateway === "verified",
+                    ).length
+                  }
+                </span>
+                {s.jobs.some((j) => j.pdf.gateway === "content-blocked") && (
+                  <small className="caution">
+                    {t(
+                      "গেটওয়ে অনুরোধ প্রত্যাখ্যান করেছে। স্থানীয় বিশ্লেষণ চলছে।",
+                      "Gateway request blocked. Local extraction remains available.",
+                    )}
+                  </small>
+                )}
+              </section>
+              {s.sources.map((src) => (
+                <div className="line" key={src.name}>
+                  <div>
+                    {isHttpUrl(src.url) ? (
+                      <a target="_blank" href={src.url} rel="noreferrer">
+                        {src.name} <ExternalLink />
+                      </a>
+                    ) : (
+                      <strong>{src.name}</strong>
+                    )}
+                    <small>
+                      {src.success ? datetime(src.success) : "—"}{" "}
+                      {src.error && " · " + src.error}
+                    </small>
+                  </div>
+                  <strong>{src.count}</strong>
+                </div>
+              ))}
+            </div>
+          )}
+          {panel === "account" && user && (
+            <div className="form">
+              <h2 id="modal-heading">{user.name}</h2>
+              <p>{user.email}</p>
+              <div className="line">
+                <strong className="cap green">
+                  {user.plan} {t("প্ল্যান", "plan")}
+                </strong>
+                <small>
+                  {user.pro_until && user.plan === "pro"
+                    ? datetime(user.pro_until)
+                    : t("বিলিং চালু হয়নি", "Billing off")}
+                </small>
+              </div>
+              <button onClick={() => open("profile")}>
+                <UserRound />
+                {t("প্রোফাইল", "Preferences")}
+              </button>
+              <button onClick={() => open("settings")}>
+                <Bell />
+                {t("নোটিফিকেশন", "Notifications")}
+              </button>
+              {user.admin && (
+                <button onClick={() => go("admin")}>
+                  <ShieldCheck />
+                  {t("অ্যাডমিন কনসোল", "Admin console")}
+                </button>
+              )}
+              <button
+                onClick={async () => {
+                  if (await update("logout", "POST")) {
+                    localStorage.removeItem("notify:" + user.id);
+                    go("explore");
+                  }
+                }}
+              >
+                <LogOut />
+                {t("লগআউট", "Sign out")}
+              </button>
+            </div>
+          )}
+        </Modal>
+      )}
+      {toast && (
+        <div className="toast" role="status">
+          {toast}
+        </div>
+      )}
+    </>
+  );
+}
+createRoot(document.getElementById("root")!).render(<App />);

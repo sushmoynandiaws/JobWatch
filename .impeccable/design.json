@@ -1,0 +1,480 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-30T18:15:02.210Z",
+  "title": "Design System: JobWatch BD",
+  "extensions": {
+    "colorMeta": {
+      "green": {
+        "role": "primary",
+        "displayName": "Board green",
+        "canonical": "#0a6e50",
+        "tonalRamp": [
+          "oklch(15% 0.0242 165.6)",
+          "oklch(26% 0.0445 165.6)",
+          "oklch(38% 0.0717 165.6)",
+          "oklch(49% 0.0968 165.6)",
+          "oklch(61% 0.0910 165.6)",
+          "oklch(72% 0.0697 165.6)",
+          "oklch(84% 0.0407 165.6)",
+          "oklch(95% 0.0136 165.6)"
+        ]
+      },
+      "green-hover": {
+        "role": "primary",
+        "displayName": "Deep green",
+        "canonical": "#075940",
+        "tonalRamp": [
+          "oklch(15% 0.0208 165.5)",
+          "oklch(26% 0.0384 165.5)",
+          "oklch(38% 0.0617 165.5)",
+          "oklch(49% 0.0834 165.5)",
+          "oklch(61% 0.0784 165.5)",
+          "oklch(72% 0.0600 165.5)",
+          "oklch(84% 0.0350 165.5)",
+          "oklch(95% 0.0117 165.5)"
+        ]
+      },
+      "wash": {
+        "role": "primary",
+        "displayName": "Mint",
+        "canonical": "#e7f3ec",
+        "tonalRamp": [
+          "oklch(15% 0.0039 160.6)",
+          "oklch(26% 0.0072 160.6)",
+          "oklch(38% 0.0116 160.6)",
+          "oklch(49% 0.0157 160.6)",
+          "oklch(61% 0.0148 160.6)",
+          "oklch(72% 0.0113 160.6)",
+          "oklch(84% 0.0066 160.6)",
+          "oklch(95% 0.0022 160.6)"
+        ]
+      },
+      "wash-hover": {
+        "role": "primary",
+        "displayName": "Pressed mint",
+        "canonical": "#d4ede1",
+        "tonalRamp": [
+          "oklch(15% 0.0077 165.3)",
+          "oklch(26% 0.0142 165.3)",
+          "oklch(38% 0.0228 165.3)",
+          "oklch(49% 0.0309 165.3)",
+          "oklch(61% 0.0290 165.3)",
+          "oklch(72% 0.0222 165.3)",
+          "oklch(84% 0.0130 165.3)",
+          "oklch(95% 0.0043 165.3)"
+        ]
+      },
+      "focus": {
+        "role": "primary",
+        "displayName": "Focus green",
+        "canonical": "#208267",
+        "tonalRamp": [
+          "oklch(15% 0.0244 169.9)",
+          "oklch(26% 0.0450 169.9)",
+          "oklch(38% 0.0723 169.9)",
+          "oklch(49% 0.0978 169.9)",
+          "oklch(61% 0.0919 169.9)",
+          "oklch(72% 0.0704 169.9)",
+          "oklch(84% 0.0411 169.9)",
+          "oklch(95% 0.0137 169.9)"
+        ]
+      },
+      "logo-teal": {
+        "role": "secondary",
+        "displayName": "Wordmark teal",
+        "canonical": "#004556",
+        "tonalRamp": [
+          "oklch(15% 0.0166 221.1)",
+          "oklch(26% 0.0305 221.1)",
+          "oklch(38% 0.0491 221.1)",
+          "oklch(49% 0.0664 221.1)",
+          "oklch(61% 0.0624 221.1)",
+          "oklch(72% 0.0478 221.1)",
+          "oklch(84% 0.0279 221.1)",
+          "oklch(95% 0.0093 221.1)"
+        ]
+      },
+      "private": {
+        "role": "secondary",
+        "displayName": "Private sector blue",
+        "canonical": "#315680",
+        "tonalRamp": [
+          "oklch(15% 0.0204 252.8)",
+          "oklch(26% 0.0375 252.8)",
+          "oklch(38% 0.0604 252.8)",
+          "oklch(49% 0.0816 252.8)",
+          "oklch(61% 0.0767 252.8)",
+          "oklch(72% 0.0587 252.8)",
+          "oklch(84% 0.0343 252.8)",
+          "oklch(95% 0.0114 252.8)"
+        ]
+      },
+      "private-wash": {
+        "role": "secondary",
+        "displayName": "Pale blue",
+        "canonical": "#edf3fa",
+        "tonalRamp": [
+          "oklch(15% 0.0028 252.1)",
+          "oklch(26% 0.0052 252.1)",
+          "oklch(38% 0.0084 252.1)",
+          "oklch(49% 0.0114 252.1)",
+          "oklch(61% 0.0107 252.1)",
+          "oklch(72% 0.0082 252.1)",
+          "oklch(84% 0.0048 252.1)",
+          "oklch(95% 0.0016 252.1)"
+        ]
+      },
+      "warning": {
+        "role": "secondary",
+        "displayName": "Alert red",
+        "canonical": "#a82a1f",
+        "tonalRamp": [
+          "oklch(15% 0.0411 29.4)",
+          "oklch(26% 0.0756 29.4)",
+          "oklch(38% 0.1215 29.4)",
+          "oklch(49% 0.1643 29.4)",
+          "oklch(61% 0.1544 29.4)",
+          "oklch(72% 0.1183 29.4)",
+          "oklch(84% 0.0690 29.4)",
+          "oklch(95% 0.0230 29.4)"
+        ]
+      },
+      "warning-wash": {
+        "role": "secondary",
+        "displayName": "Pale peach",
+        "canonical": "#fff1eb",
+        "tonalRamp": [
+          "oklch(15% 0.0043 44.8)",
+          "oklch(26% 0.0079 44.8)",
+          "oklch(38% 0.0127 44.8)",
+          "oklch(49% 0.0172 44.8)",
+          "oklch(61% 0.0162 44.8)",
+          "oklch(72% 0.0124 44.8)",
+          "oklch(84% 0.0072 44.8)",
+          "oklch(95% 0.0024 44.8)"
+        ]
+      },
+      "canvas": {
+        "role": "neutral",
+        "displayName": "Warm cream",
+        "canonical": "#faf9f7",
+        "tonalRamp": [
+          "oklch(15% 0.0007 84.6)",
+          "oklch(26% 0.0013 84.6)",
+          "oklch(38% 0.0021 84.6)",
+          "oklch(49% 0.0029 84.6)",
+          "oklch(61% 0.0027 84.6)",
+          "oklch(72% 0.0021 84.6)",
+          "oklch(84% 0.0012 84.6)",
+          "oklch(95% 0.0004 84.6)"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "White",
+        "canonical": "#fff",
+        "tonalRamp": [
+          "oklch(15% 0.0000 0.0)",
+          "oklch(26% 0.0000 0.0)",
+          "oklch(38% 0.0000 0.0)",
+          "oklch(49% 0.0000 0.0)",
+          "oklch(61% 0.0000 0.0)",
+          "oklch(72% 0.0000 0.0)",
+          "oklch(84% 0.0000 0.0)",
+          "oklch(95% 0.0000 0.0)"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#0f1419",
+        "tonalRamp": [
+          "oklch(15% 0.0032 248.5)",
+          "oklch(26% 0.0059 248.5)",
+          "oklch(38% 0.0095 248.5)",
+          "oklch(49% 0.0128 248.5)",
+          "oklch(61% 0.0121 248.5)",
+          "oklch(72% 0.0092 248.5)",
+          "oklch(84% 0.0054 248.5)",
+          "oklch(95% 0.0018 248.5)"
+        ]
+      },
+      "secondary": {
+        "role": "neutral",
+        "displayName": "Slate",
+        "canonical": "#4a5561",
+        "tonalRamp": [
+          "oklch(15% 0.0060 250.7)",
+          "oklch(26% 0.0111 250.7)",
+          "oklch(38% 0.0179 250.7)",
+          "oklch(49% 0.0242 250.7)",
+          "oklch(61% 0.0227 250.7)",
+          "oklch(72% 0.0174 250.7)",
+          "oklch(84% 0.0102 250.7)",
+          "oklch(95% 0.0034 250.7)"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted slate",
+        "canonical": "#626b76",
+        "tonalRamp": [
+          "oklch(15% 0.0051 253.5)",
+          "oklch(26% 0.0095 253.5)",
+          "oklch(38% 0.0152 253.5)",
+          "oklch(49% 0.0206 253.5)",
+          "oklch(61% 0.0193 253.5)",
+          "oklch(72% 0.0148 253.5)",
+          "oklch(84% 0.0086 253.5)",
+          "oklch(95% 0.0029 253.5)"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Warm divider",
+        "canonical": "#e7e4de",
+        "tonalRamp": [
+          "oklch(15% 0.0022 84.6)",
+          "oklch(26% 0.0040 84.6)",
+          "oklch(38% 0.0064 84.6)",
+          "oklch(49% 0.0087 84.6)",
+          "oklch(61% 0.0082 84.6)",
+          "oklch(72% 0.0063 84.6)",
+          "oklch(84% 0.0037 84.6)",
+          "oklch(95% 0.0012 84.6)"
+        ]
+      },
+      "field-line": {
+        "role": "neutral",
+        "displayName": "Field border",
+        "canonical": "#dcd8d0",
+        "tonalRamp": [
+          "oklch(15% 0.0029 84.6)",
+          "oklch(26% 0.0054 84.6)",
+          "oklch(38% 0.0087 84.6)",
+          "oklch(49% 0.0117 84.6)",
+          "oklch(61% 0.0110 84.6)",
+          "oklch(72% 0.0084 84.6)",
+          "oklch(84% 0.0049 84.6)",
+          "oklch(95% 0.0016 84.6)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "The large heading above job search."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Section and modal headings."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Small panels and inbox titles."
+      },
+      "job-title": {
+        "displayName": "Job title",
+        "purpose": "Open a position from the results list."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Ordinary text, inputs and select controls."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Labels for editable fields."
+      },
+      "button": {
+        "displayName": "Button",
+        "purpose": "Standard action text."
+      },
+      "detail": {
+        "displayName": "Detail",
+        "purpose": "Times, delivery status and supporting help."
+      }
+    },
+    "shadows": [
+      {
+        "name": "depth",
+        "value": "0 2px 4px #392c1910",
+        "purpose": "Shared header and navigation shadow."
+      },
+      {
+        "name": "current-page",
+        "value": "0 1px 4px #0a6e501c",
+        "purpose": "Lift the current navigation item."
+      },
+      {
+        "name": "primary",
+        "value": "0 3px 7px #0a6e5020",
+        "purpose": "Primary action."
+      },
+      {
+        "name": "search",
+        "value": "0 6px 18px #0a4f3110",
+        "purpose": "Group search and preference controls."
+      },
+      {
+        "name": "dialog",
+        "value": "0 26px 100px #062b1d33",
+        "purpose": "Dialog over a translucent backdrop."
+      }
+    ],
+    "motion": [
+      {
+        "name": "action",
+        "value": "0.16s",
+        "purpose": "Button color, background and shadow changes."
+      },
+      {
+        "name": "row",
+        "value": "0.2s",
+        "purpose": "List row hover background."
+      },
+      {
+        "name": "enter",
+        "value": "0.22s ease-out",
+        "purpose": "Dialog fades in from 40% opacity and 10px below its resting point."
+      },
+      {
+        "name": "reduced",
+        "value": "none",
+        "purpose": "Remove animations and transitions for reduced motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "phone",
+        "value": "530px"
+      },
+      {
+        "name": "single-column",
+        "value": "815px"
+      },
+      {
+        "name": "compact",
+        "value": "960px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Confirm a form or save a plan.",
+      "html": "<button type=\"button\" class=\"ds-primary\">Save plan</button>",
+      "css": ".ds-primary{display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap;font:540 13px/1.6 var(--font, \"Inter Variable\", \"Noto Sans Bengali Variable\", sans-serif);padding:9px 16px;border-radius:12px;border:1px solid var(--line, #e7e4de);color:var(--ink, #0f1419);background:var(--surface, #fff);transition:background .16s,color .16s,box-shadow .16s;cursor:pointer}.ds-primary:hover{color:var(--green, #0a6e50);background:#f4f9f6}.ds-primary:active:not(:disabled){transform:translateY(1px)}.ds-primary:disabled{cursor:default;opacity:.52}.ds-primary:focus-visible{outline:3px solid #208267;outline-offset:3px}@media(prefers-reduced-motion:reduce){.ds-primary{transition:none}}.ds-primary{color:var(--surface, #fff);background:var(--green, #0a6e50);border-color:transparent;box-shadow:0 3px 7px #0a6e5020}.ds-primary:hover{background:#075940;color:var(--surface, #fff)}"
+    },
+    {
+      "name": "Outlined button",
+      "kind": "button",
+      "refersTo": "button-outline",
+      "description": "Schedule a reminder from a job detail dialog.",
+      "html": "<button type=\"button\" class=\"ds-outline\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M16 14v2.2l1.6 1\"></path><path d=\"M16 2v4\"></path><path d=\"M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5\"></path><path d=\"M3 10h5\"></path><path d=\"M8 2v4\"></path><circle cx=\"16\" cy=\"16\" r=\"6\"></circle></svg>Remind me</button>",
+      "css": ".ds-outline{display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap;font:540 13px/1.6 var(--font, \"Inter Variable\", \"Noto Sans Bengali Variable\", sans-serif);padding:9px 16px;border-radius:12px;border:1px solid var(--line, #e7e4de);color:var(--ink, #0f1419);background:var(--surface, #fff);transition:background .16s,color .16s,box-shadow .16s;cursor:pointer}.ds-outline:hover{color:var(--green, #0a6e50);background:#f4f9f6}.ds-outline:active:not(:disabled){transform:translateY(1px)}.ds-outline:disabled{cursor:default;opacity:.52}.ds-outline:focus-visible{outline:3px solid #208267;outline-offset:3px}@media(prefers-reduced-motion:reduce){.ds-outline{transition:none}}"
+    },
+    {
+      "name": "Soft button",
+      "kind": "button",
+      "refersTo": "button-soft",
+      "description": "Offer a profile action inside a panel.",
+      "html": "<button type=\"button\" class=\"ds-soft\" lang=\"bn\">প্রোফাইল সম্পাদনা<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M5 12h14\"></path><path d=\"m12 5 7 7-7 7\"></path></svg></button>",
+      "css": ".ds-soft{display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap;font:540 13px/1.6 var(--font, \"Inter Variable\", \"Noto Sans Bengali Variable\", sans-serif);padding:9px 16px;border-radius:12px;border:1px solid var(--line, #e7e4de);color:var(--ink, #0f1419);background:var(--surface, #fff);transition:background .16s,color .16s,box-shadow .16s;cursor:pointer}.ds-soft:hover{color:var(--green, #0a6e50);background:#f4f9f6}.ds-soft:active:not(:disabled){transform:translateY(1px)}.ds-soft:disabled{cursor:default;opacity:.52}.ds-soft:focus-visible{outline:3px solid #208267;outline-offset:3px}@media(prefers-reduced-motion:reduce){.ds-soft{transition:none}}.ds-soft{background:var(--wash, #e7f3ec);color:var(--green, #0a6e50);border-color:transparent}.ds-soft:hover{background:#d4ede1}"
+    },
+    {
+      "name": "Text button",
+      "kind": "button",
+      "refersTo": "button-link",
+      "description": "Open supporting settings.",
+      "html": "<button type=\"button\" class=\"ds-link\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M14 17H5\"></path><path d=\"M19 7h-9\"></path><circle cx=\"17\" cy=\"17\" r=\"3\"></circle><circle cx=\"7\" cy=\"7\" r=\"3\"></circle></svg>Notification settings</button>",
+      "css": ".ds-link{display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap;font:540 13px/1.6 var(--font, \"Inter Variable\", \"Noto Sans Bengali Variable\", sans-serif);padding:9px 16px;border-radius:12px;border:1px solid var(--line, #e7e4de);color:var(--ink, #0f1419);background:var(--surface, #fff);transition:background .16s,color .16s,box-shadow .16s;cursor:pointer}.ds-link:hover{color:var(--green, #0a6e50);background:#f4f9f6}.ds-link:active:not(:disabled){transform:translateY(1px)}.ds-link:disabled{cursor:default;opacity:.52}.ds-link:focus-visible{outline:3px solid #208267;outline-offset:3px}@media(prefers-reduced-motion:reduce){.ds-link{transition:none}}.ds-link{color:var(--green, #0a6e50);background:none;border:0;padding:0;border-radius:6px}.ds-link:hover{text-decoration:underline;text-underline-offset:4px}"
+    },
+    {
+      "name": "Bookmark",
+      "kind": "button",
+      "refersTo": "button-icon",
+      "description": "Show saved state beside a listing.",
+      "html": "<button type=\"button\" class=\"ds-bookmark\" aria-label=\"Save job\" aria-pressed=\"true\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"currentColor\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z\"></path></svg></button>",
+      "css": ".ds-bookmark{display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap;font:540 13px/1.6 var(--font, \"Inter Variable\", \"Noto Sans Bengali Variable\", sans-serif);padding:9px 16px;border-radius:12px;border:1px solid var(--line, #e7e4de);color:var(--ink, #0f1419);background:var(--surface, #fff);transition:background .16s,color .16s,box-shadow .16s;cursor:pointer}.ds-bookmark:hover{color:var(--green, #0a6e50);background:#f4f9f6}.ds-bookmark:active:not(:disabled){transform:translateY(1px)}.ds-bookmark:disabled{cursor:default;opacity:.52}.ds-bookmark:focus-visible{outline:3px solid #208267;outline-offset:3px}@media(prefers-reduced-motion:reduce){.ds-bookmark{transition:none}}.ds-bookmark{width:36px;height:36px;border-radius:50%;color:var(--secondary, #4a5561);background:none;border:0;padding:0}.ds-bookmark:hover,.ds-bookmark[aria-pressed=true]{background:var(--wash, #e7f3ec);color:var(--green, #0a6e50)}"
+    },
+    {
+      "name": "Location field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "A labeled field for an optional preference.",
+      "html": "<label class=\"ds-location\" lang=\"bn\">কর্মস্থল (ঐচ্ছিক)<input placeholder=\"Dhaka\" maxlength=\"80\"></label>",
+      "css": ".ds-location{display:flex;flex-direction:column;gap:6px;font:550 13px/1.6 var(--font, \"Inter Variable\", \"Noto Sans Bengali Variable\", sans-serif);color:var(--ink, #0f1419)}.ds-location input{font:400 14px/1.6 var(--font, \"Inter Variable\", \"Noto Sans Bengali Variable\", sans-serif);min-width:0;caret-color:var(--green, #0a6e50);background:var(--surface, #fff);border:1px solid #dcd8d0;border-radius:11px;color:var(--ink, #0f1419);padding:11px 13px}.ds-location input::placeholder{color:var(--muted, #626b76)}.ds-location input:focus-visible{outline:3px solid #208267;outline-offset:3px}@media(max-width:530px){.ds-location input{font-size:16px}}"
+    },
+    {
+      "name": "Navigation",
+      "kind": "nav",
+      "refersTo": "navigation",
+      "description": "Switch between job discovery, matches, saved roles and reminders.",
+      "html": "<nav class=\"ds-nav\" aria-label=\"Jobs\"><button aria-current=\"page\">Explore</button><button>Matches</button><button>Saved</button><button>Reminders</button></nav>",
+      "css": ".ds-nav button{display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap;font:540 13px/1.6 var(--font, \"Inter Variable\", \"Noto Sans Bengali Variable\", sans-serif);padding:9px 16px;border-radius:12px;border:1px solid var(--line, #e7e4de);color:var(--ink, #0f1419);background:var(--surface, #fff);transition:background .16s,color .16s,box-shadow .16s;cursor:pointer}.ds-nav button:hover{color:var(--green, #0a6e50);background:#f4f9f6}.ds-nav button:active:not(:disabled){transform:translateY(1px)}.ds-nav button:disabled{cursor:default;opacity:.52}.ds-nav button:focus-visible{outline:3px solid #208267;outline-offset:3px}@media(prefers-reduced-motion:reduce){.ds-nav button{transition:none}}.ds-nav{display:flex;width:fit-content;background:var(--surface, #fff);align-items:center;gap:3px;padding:4px;border:1px solid var(--line, #e7e4de);border-radius:50px;box-shadow:var(--depth, 0 2px 4px #392c1910)}.ds-nav button{border:none;color:var(--secondary, #4a5561);padding:7px 16px;border-radius:42px}.ds-nav [aria-current=page]{background:var(--wash, #e7f3ec);color:var(--green, #0a6e50);font-weight:620;box-shadow:0 1px 4px #0a6e501c}@media(max-width:960px){.ds-nav button{padding:7px 10px}}@media(max-width:815px){.ds-nav{width:auto;gap:0}.ds-nav button{flex:1;padding:7px 4px;font-size:12px}}"
+    },
+    {
+      "name": "Subject choices",
+      "kind": "chip",
+      "refersTo": "chip",
+      "description": "Mark each chosen subject with a check.",
+      "html": "<div class=\"ds-subjects\"><button type=\"button\" aria-pressed=\"true\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"14\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M20 6 9 17l-5-5\"></path></svg>CSE</button><button type=\"button\" aria-pressed=\"false\">Economics</button></div>",
+      "css": ".ds-subjects button{display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap;font:540 13px/1.6 var(--font, \"Inter Variable\", \"Noto Sans Bengali Variable\", sans-serif);padding:9px 16px;border-radius:12px;border:1px solid var(--line, #e7e4de);color:var(--ink, #0f1419);background:var(--surface, #fff);transition:background .16s,color .16s,box-shadow .16s;cursor:pointer}.ds-subjects button:hover{color:var(--green, #0a6e50);background:#f4f9f6}.ds-subjects button:active:not(:disabled){transform:translateY(1px)}.ds-subjects button:disabled{cursor:default;opacity:.52}.ds-subjects button:focus-visible{outline:3px solid #208267;outline-offset:3px}@media(prefers-reduced-motion:reduce){.ds-subjects button{transition:none}}.ds-subjects{display:flex;gap:7px;flex-wrap:wrap}.ds-subjects button{font-size:12px;padding:6px 10px;border-radius:23px}.ds-subjects button[aria-pressed=true]{background:var(--wash, #e7f3ec);color:var(--green, #0a6e50);border-color:var(--green, #0a6e50)}"
+    },
+    {
+      "name": "Reminder panel",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "Explain how to schedule a reminder and give access to delivery settings.",
+      "html": "<section class=\"ds-panel\"><h3><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M16 14v2.2l1.6 1\"></path><path d=\"M16 2v4\"></path><path d=\"M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5\"></path><path d=\"M3 10h5\"></path><path d=\"M8 2v4\"></path><circle cx=\"16\" cy=\"16\" r=\"6\"></circle></svg>Upcoming reminders</h3><p>Use the calendar beside a role to schedule a reminder.</p><button type=\"button\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M14 17H5\"></path><path d=\"M19 7h-9\"></path><circle cx=\"17\" cy=\"17\" r=\"3\"></circle><circle cx=\"7\" cy=\"7\" r=\"3\"></circle></svg>Notification settings</button></section>",
+      "css": ".ds-panel button{display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap;font:540 13px/1.6 var(--font, \"Inter Variable\", \"Noto Sans Bengali Variable\", sans-serif);padding:9px 16px;border-radius:12px;border:1px solid var(--line, #e7e4de);color:var(--ink, #0f1419);background:var(--surface, #fff);transition:background .16s,color .16s,box-shadow .16s;cursor:pointer}.ds-panel button:hover{color:var(--green, #0a6e50);background:#f4f9f6}.ds-panel button:active:not(:disabled){transform:translateY(1px)}.ds-panel button:disabled{cursor:default;opacity:.52}.ds-panel button:focus-visible{outline:3px solid #208267;outline-offset:3px}@media(prefers-reduced-motion:reduce){.ds-panel button{transition:none}}.ds-panel button{color:var(--green, #0a6e50);background:none;border:0;padding:0;border-radius:6px}.ds-panel button:hover{text-decoration:underline;text-underline-offset:4px}.ds-panel{background:var(--surface, #fff);color:var(--ink, #0f1419);border-radius:18px;border:1px solid var(--line, #e7e4de);padding:22px;overflow-wrap:anywhere;font:400 14px/1.6 var(--font, \"Inter Variable\", \"Noto Sans Bengali Variable\", sans-serif)}.ds-panel h3{display:flex;align-items:center;gap:10px;margin:0;font:630 16px/1.34 var(--font, \"Inter Variable\", \"Noto Sans Bengali Variable\", sans-serif);letter-spacing:-.014em}.ds-panel svg{color:var(--green, #0a6e50)}.ds-panel p{margin:16px 0;color:var(--secondary, #4a5561);font-size:13.5px;line-height:1.75}.ds-panel button{margin-top:6px}@media(max-width:960px){.ds-panel{padding:16px}}"
+    },
+    {
+      "name": "Job search",
+      "kind": "custom",
+      "refersTo": "search",
+      "description": "Group the keyword field with the sector selector and preferences.",
+      "html": "<div class=\"ds-search\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m21 21-4.34-4.34\"></path><circle cx=\"11\" cy=\"11\" r=\"8\"></circle></svg><input type=\"search\" aria-label=\"Search jobs\" placeholder=\"Role, subject, employer or district\"><select aria-label=\"Sector\"><option>All sectors</option><option>Government</option><option>Non-government</option></select><button type=\"button\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M10 5H3\"></path><path d=\"M12 19H3\"></path><path d=\"M14 3v4\"></path><path d=\"M16 17v4\"></path><path d=\"M21 12h-9\"></path><path d=\"M21 19h-5\"></path><path d=\"M21 5h-7\"></path><path d=\"M8 10v4\"></path><path d=\"M8 12H3\"></path></svg>Set preferences</button></div>",
+      "css": ".ds-search button{display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap;font:540 13px/1.6 var(--font, \"Inter Variable\", \"Noto Sans Bengali Variable\", sans-serif);padding:9px 16px;border-radius:12px;border:1px solid var(--line, #e7e4de);color:var(--ink, #0f1419);background:var(--surface, #fff);transition:background .16s,color .16s,box-shadow .16s;cursor:pointer}.ds-search button:hover{color:var(--green, #0a6e50);background:#f4f9f6}.ds-search button:active:not(:disabled){transform:translateY(1px)}.ds-search button:disabled{cursor:default;opacity:.52}.ds-search button:focus-visible{outline:3px solid #208267;outline-offset:3px}@media(prefers-reduced-motion:reduce){.ds-search button{transition:none}}.ds-search button{color:var(--surface, #fff);background:var(--green, #0a6e50);border-color:transparent;box-shadow:0 3px 7px #0a6e5020}.ds-search button:hover{background:#075940;color:var(--surface, #fff)}.ds-search{max-width:820px;margin:auto;display:flex;align-items:center;gap:12px;background:var(--surface, #fff);color:var(--green, #0a6e50);padding:7px 8px 7px 20px;border-radius:44px;border:1px solid #d8e3dc;box-shadow:0 6px 18px #0a4f3110}.ds-search:focus-within{border-color:var(--green, #0a6e50)}.ds-search input,.ds-search select{min-width:0;font:400 14px/1.6 var(--font, \"Inter Variable\", \"Noto Sans Bengali Variable\", sans-serif);color:var(--ink, #0f1419);border:0;background:transparent}.ds-search input{flex:1;padding:6px 0;caret-color:var(--green, #0a6e50)}.ds-search input:focus{outline:none}.ds-search input::placeholder{color:var(--muted, #626b76)}.ds-search select{flex:0 0 145px;border-left:1px solid var(--line, #e7e4de);padding:4px 10px}.ds-search select:focus-visible{outline:3px solid #208267;outline-offset:3px}.ds-search button{padding:12px 22px;border-radius:30px}@media(max-width:815px){.ds-search{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 8px;padding:8px 10px;border-radius:18px}.ds-search input{grid-column:2/4;padding:9px 0}.ds-search select{grid-column:1/3;border:0;background:var(--canvas, #faf9f7);border-radius:10px;padding:10px}.ds-search button{padding:10px 14px;border-radius:12px}}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The job board",
+    "overview": "A warm cream background, white panels and green controls give JobWatch BD the calm appearance of the AriseSell reference. The briefcase with a pulse line and the two-tone JobWatch BD wordmark give the board its own identity.\n\nReaders compare several jobs at once. Align the role, employer and deadline across rows so the eye can follow one detail down the list. Keep the bookmark and calendar controls in a separate column so that long Bengali and English titles have room to wrap.",
+    "keyCharacteristics": [
+      "A white navigation pill with a mint current tab.",
+      "One continuous list with fine dividers and clearly aligned actions.",
+      "Variable fonts for Bengali and Latin text, with extra room for descriptions.",
+      "Green actions and restrained shadows over warm neutrals."
+    ],
+    "rules": [
+      {
+        "name": "The Selection Rule",
+        "body": "Pair a selected color with another cue, such as a heavier tab label, a filled bookmark or a check beside the subject.",
+        "section": "colors"
+      },
+      {
+        "name": "The Bengali Heading Rule",
+        "body": "Reset letter spacing to zero on Bengali page, section and panel headings.",
+        "section": "typography"
+      },
+      {
+        "name": "The List Rule",
+        "body": "Give a group of job or inbox rows one border. Separate adjacent entries with a fine divider and keep the rows flat.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do keep long titles readable and let job details wrap.",
+      "Do use visible sector labels alongside icons and show reminder status in words.",
+      "Do check the full navigation and form layouts in Bengali and English."
+    ],
+    "donts": [
+      "Don't apply the tight Latin heading spacing to Bengali headings.",
+      "Don't add separate borders or shadows around each listing.",
+      "Don't hide the source link or deadline behind a hover interaction."
+    ]
+  }
+}

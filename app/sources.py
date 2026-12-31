@@ -1,0 +1,491 @@
+"""Public listing adapters. Only use known source hosts, never user-supplied URLs."""
+
+import hashlib
+import re
+import time
+import unicodedata
+from datetime import date, datetime
+from datetime import time as clock
+from urllib.parse import urljoin, urlsplit
+from zoneinfo import ZoneInfo
+
+import httpx
+from bs4 import BeautifulSoup
+
+DH = ZoneInfo("Asia/Dhaka")
+LIVE = "https://www.bdjobslive.com/bdjobs-circular/"
+GOV = "https://bdgovtjob.net/category/government-jobs-circular/"
+TBS = "https://www.tbsnews.net/jobs"
+MONTHS = [
+    "জানুয়ারি",
+    "ফেব্রুয়ারি",
+    "মার্চ",
+    "এপ্রিল",
+    "মে",
+    "জুন",
+    "জুলাই",
+    "আগস্ট",
+    "সেপ্টেম্বর",
+    "অক্টোবর",
+    "নভেম্বর",
+    "ডিসেম্বর",
+]
+
+
+def normalize(value):
+    return unicodedata.normalize("NFC", " ".join(value.split()).casefold()).translate(
+        str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+    )
+
+
+def today():
+    return datetime.now(DH).date().isoformat()
+
+
+def date_from_bn(value):
+    value = normalize(value)
+    for num, month in enumerate(MONTHS, 1):
+        result = re.search(
+            r"(?<!\d)(\d{1,2})\s+" + normalize(month) + r"\s+(\d{4})", value
+        )
+        if result:
+            try:
+                d = date(int(result[2]), num, int(result[1]))
+                stamp = None
+                match = re.search(
+                    r"(সকাল|বিকাল|বিকেল|দুপুর|রাত)\s*(\d{1,2})[:.](\d{2})",
+                    value[result.end() :],
+                )
+                if match and 1 <= int(match[2]) <= 12:
+                    hour = int(match[2]) % 12 + (12 if match[1] != "সকাল" else 0)
+                    if match[1] == "রাত" and int(match[2]) == 12:
+                        hour = 0
+                    stamp = int(
+                        datetime.combine(d, clock(hour, int(match[3])), DH).timestamp()
+                    )
+                return d.isoformat(), stamp
+            except ValueError:
+                return None, None
+    return None, None
+
+
+def record(
+    source, sector, url, title, org, day, location="", info="", grade=None, closes=None
+):
+    # ActionAid issues a new opaque detail URL on each refresh.
+    identity = (
+        day + "|" + normalize(location)
+        if source == "ActionAid Bangladesh"
+        else url.split("?")[0]
+    )
+    key = "|".join([normalize(org), normalize(title), identity])
+    return {
+        "id": hashlib.sha256(key.encode()).hexdigest()[:24],
+        "source": source,
+        "sector": sector,
+        "url": url,
+        "title": title[:240],
+        "org": org[:240],
+        "deadline": day,
+        "location": location[:140],
+        "info": info[:350],
+        "grade": grade,
+        "closes": closes,
+    }
+
+
+def page(client, url):
+    resp = client.get(url)
+    resp.raise_for_status()
+    return BeautifulSoup(resp.content.decode("utf8", errors="replace"), "html.parser")
+
+
+def live_items(doc, sector):
+    for a in doc.select('a[href^="/bdjobs-details/"]'):
+        parts = list(a.stripped_strings)
+        if len(parts) < 6 or not a.select_one("h3"):
+            continue
+        try:
+            day = datetime.strptime(parts[-1], "%b %d, %Y").date().isoformat()
+        except ValueError:
+            continue
+
+        # Internships can omit the employment type. Read by label icon, not position.
+        def field(marker, anchor=a):
+            node = anchor.select_one(".lucide-" + marker)
+            return node.parent.get_text(" ", strip=True) if node else ""
+
+        info = [field(k) for k in ("clock", "briefcase", "graduation-cap")]
+        yield record(
+            "BDJobs Live",
+            sector,
+            urljoin(LIVE, a["href"]),
+            parts[0],
+            parts[1],
+            day,
+            field("map-pin"),
+            " · ".join(v for v in info if v and not v.startswith("null")),
+        )
+
+
+def tbs_items(doc):
+    for card in doc.select(".card-section"):
+        a = card.select_one('a[href^="/job/"]')
+        dt = card.select_one(".date-display-single")
+        if not a or not dt:
+            continue
+        try:
+            day = (
+                datetime.strptime(dt.get_text(strip=True), "%d/%m/%Y")
+                .date()
+                .isoformat()
+            )
+        except ValueError:
+            continue
+        title, _, org = a.get_text(" ", strip=True).partition("|")
+        yield record(
+            "The Business Standard",
+            "private",
+            urljoin(TBS, a["href"]),
+            title.strip(),
+            org.strip() or "See listing",
+            day,
+        )
+
+
+def govt_items(doc, url):
+    facts = {}
+    for row in doc.select("table tr"):
+        th, td = row.find("th"), row.find("td")
+        if th and td:
+            facts[normalize(th.get_text(strip=True))] = td.get_text(" ", strip=True)
+
+    def get(key):
+        return next((v for k, v in facts.items() if normalize(key) in k), "")
+
+    org = get("প্রতিষ্ঠানের নাম")
+    ending = get("আবেদনের শেষ")
+    day, closes = date_from_bn(ending)
+    if not org or not day or len(re.findall(r"\d{4}", normalize(ending))) > 1:
+        return
+    sector_info = get("চাকরির ধরন")
+    if any(x in sector_info for x in ("বেসরকারি", "প্রাইভেট", "এনজিও")):
+        return
+    location = get("লোকেশন")
+    for row in doc.select("table tr"):
+        cell = row.select_one(".jc-post-info")
+        tds = row.find_all("td")
+        if cell and cell.find("strong"):
+            title = cell.strong.get_text(" ", strip=True)
+            info = cell.get_text(" ", strip=True).removeprefix(title).strip()
+        elif (
+            len(tds) == 4
+            and "গ্রেড" in tds[-1].text
+            and normalize(tds[0].text).strip(".").isdigit()
+        ):
+            title, info = (
+                tds[1].get_text(" ", strip=True),
+                tds[3].get_text(" ", strip=True),
+            )
+        else:
+            continue
+        grade = re.search(r"(\d{1,2})(?:তম|ম|য়|য়|র্থ|ষ্ঠ|শ)?\s*গ্রেড", normalize(info))
+        number = int(grade[1]) if grade and 0 < int(grade[1]) <= 20 else None
+        yield record(
+            "BD Govt Job", "govt", url, title, org, day, location, info, number, closes
+        )
+
+
+def gov_fetch(client, url):
+    doc = page(client, url)
+    links = [a["href"] for a in doc.select("article .bdg-card-title a[href]")]
+    # Also keep the original reference notice under observation while it is active.
+    if today() <= "2027-01-14":
+        links.append("https://bdgovtjob.net/bitac-job-circular/")
+    failed = 0
+    for link in dict.fromkeys(links):
+        if urlsplit(link).netloc != "bdgovtjob.net" or not link.startswith("https://"):
+            continue
+        time.sleep(0.9)
+        try:
+            yield from govt_items(page(client, link), link)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in {403, 429}:
+                raise
+            failed += 1
+        except httpx.RequestError:
+            failed += 1
+    if failed:
+        raise ValueError(f"{failed} detail pages unavailable")
+
+
+def official(client, url):
+    # This is a manually checked, notice-specific adapter. Stop on a new circular.
+    a = page(client, url).select_one('a[href*="20261213.pdf"]')
+    if not a:
+        return
+    m = re.search(
+        r"(\d{1,2} \w{3} \d{4}) (\d+:\d+:\d+ [AP]M)", a.get_text(" ", strip=True)
+    )
+    if not m:
+        return
+    cutoff = datetime.strptime(m[0], "%d %b %Y %I:%M:%S %p").replace(tzinfo=DH)
+    yield record(
+        "BITAC · Teletalk",
+        "govt",
+        url,
+        "Assistant Programmer",
+        "BITAC",
+        cutoff.date().isoformat(),
+        "",
+        "CS / CSE / EEE / ICT · honours or equivalent · "
+        "minimum second class · 18–32 on 1 Dec 2026 · Circular 269, post 02",
+        9,
+        int(cutoff.timestamp()),
+    )
+
+
+def live(sector):
+    return lambda client, url: live_items(page(client, url), sector)
+
+
+DU = "https://jobs.du.ac.bd/"
+ICDDR = "https://career.icddrb.org/"
+
+
+def university(client, url):
+    for card in page(client, url).select(".card-block-info"):
+        title = card.select_one("h6 a[href]")
+        deadline = card.select_one("li .text-success")
+        if (
+            not title
+            or not deadline
+            or not title["href"].startswith(DU + "job_details/")
+        ):
+            continue
+        line = deadline.get_text(" ", strip=True)
+        if "(Open)" not in line:
+            continue
+        day = date.fromisoformat(line.split()[0]).isoformat()
+        meta = " ".join(card.select_one("li").get_text(" ", strip=True).split())
+        grade = re.search(r"Grade\s*(\d+)", meta, re.IGNORECASE)
+        yield record(
+            "University of Dhaka",
+            "govt",
+            title["href"],
+            title.get_text(" ", strip=True),
+            "University of Dhaka",
+            day,
+            "Dhaka",
+            meta,
+            int(grade[1]) if grade else None,
+        )
+
+
+def research(client, url):
+    for row in page(client, url).select("tr"):
+        a = row.select_one("a[href*='vacancy-preview/']")
+        cells = row.select("td")
+        if (
+            not a
+            or len(cells) < 3
+            or not a["href"].startswith(ICDDR + "vacancy-preview/")
+        ):
+            continue
+        try:
+            day = (
+                datetime.strptime(cells[-1].get_text(strip=True), "%B %d, %Y")
+                .date()
+                .isoformat()
+            )
+        except ValueError:
+            continue  # No invented cutoff for 'Until filled'.
+        yield record(
+            "icddr,b",
+            "private",
+            a["href"],
+            a.get_text(" ", strip=True),
+            "icddr,b",
+            day,
+            info=cells[-2].get_text(" ", strip=True),
+        )
+
+
+EASTERN = "https://easternuni.edu.bd/career"
+PRESIDENCY = "https://pu.edu.bd/careers"
+ACTION = "https://jobs.actionaidbd.org/vacancy"
+UNICEF = "https://jobs.unicef.org/sitemap.xml"
+
+
+def clean(node):
+    return " ".join(node.stripped_strings) if node else ""
+
+
+def cutoff(text):
+    m = re.search(r"Deadline:\s*(\d{1,2} \w+ \d{4})", text, re.IGNORECASE)
+    if m:
+        for fmt in ("%d %b %Y", "%d %B %Y"):
+            try:
+                return datetime.strptime(m[1], fmt).date().isoformat()
+            except ValueError:
+                continue
+    return None
+
+
+def campuses(client, url):
+    d = page(client, url)
+    if url == PRESIDENCY:
+        for card in d.select(".job-card"):
+            title = clean(card.select_one(".job-title"))
+            day = cutoff(clean(card.select_one(".job-deadline")))
+            if day and title:
+                yield record(
+                    "Presidency University",
+                    "private",
+                    url,
+                    title,
+                    "Presidency University",
+                    day,
+                    "Dhaka",
+                    clean(card.select_one(".job-meta span")),
+                )
+    else:
+        for title in d.select("h3"):
+            card = title.find_parent("div", class_="rounded-xl")
+            day = cutoff(clean(card))
+            if day and clean(title):
+                yield record(
+                    "Eastern University",
+                    "private",
+                    url,
+                    clean(title),
+                    "Eastern University",
+                    day,
+                    "Savar, Dhaka",
+                    clean(title.parent.select_one("p:last-child")),
+                )
+
+
+def actionaid(client, url):
+    for card in page(client, url).select(".job-card"):
+        name = card.select_one(".job-title")
+        a = card.select_one("a.view-details-btn[href]")
+        day = cutoff(clean(card))
+        if (
+            not name
+            or not day
+            or not a
+            or not a["href"].startswith("https://jobs.actionaidbd.org/job-details/")
+        ):
+            continue
+        title = " ".join(
+            s.strip() for s in name.find_all(string=True, recursive=False)
+        ).strip()
+        if title:
+            yield record(
+                "ActionAid Bangladesh",
+                "private",
+                a["href"],
+                title,
+                "ActionAid Bangladesh",
+                day,
+                clean(card.select_one(".job-detail")),
+            )
+
+
+def unicef(client, url):
+    r = client.get(url)
+    r.raise_for_status()
+    for link in dict.fromkeys(
+        re.findall(
+            r"<loc>(https://jobs\.unicef\.org/jobs/[\w-]*bangladesh[\w-]*)</loc>",
+            r.text,
+        )
+    ):
+        time.sleep(5)
+        d = page(client, link)
+        # The structured-data expiry is the page lifetime. Use the visible closing time.
+        m = re.search(
+            r"Closing at:\s*(\d{1,2} \w+ \d{4} - \d{2}:\d{2}) \+06\b", clean(d)
+        )
+        title = clean(d.select_one("h1.job-title"))
+        if m and title:
+            end = datetime.strptime(m[1], "%d %b %Y - %H:%M").replace(tzinfo=DH)
+            yield record(
+                "UNICEF Bangladesh",
+                "private",
+                link,
+                title,
+                "UNICEF",
+                end.date().isoformat(),
+                closes=int(end.timestamp()),
+            )
+
+
+FEEDS = {
+    "BDJobs Live · Latest": (LIVE + "new-job-circular-in-bangladesh", live("private")),
+    "BDJobs Live · Government": (LIVE + "government-jobs-in-bangladesh", live("govt")),
+    "The Business Standard": (TBS, lambda c, u: tbs_items(page(c, u))),
+    "BITAC · Teletalk": ("https://bitac.teletalk.com.bd/bitac2026/", official),
+    "BDJobs Live · IT": (LIVE + "it-telecommunication-jobs", live("private")),
+    "BD Govt Job": (GOV, gov_fetch),
+    "University of Dhaka": (DU, university),
+    "icddr,b": (ICDDR, research),
+    "Eastern University": (EASTERN, campuses),
+    "Presidency University": (PRESIDENCY, campuses),
+    "ActionAid Bangladesh": (ACTION, actionaid),
+    "UNICEF Bangladesh": (UNICEF, unicef),
+}
+
+for label, slug in {
+    "Finance": "accounting-finance",
+    "Agriculture": "agriculture-plant-animal-fisheries",
+    "Banking": "bank-financial-institution",
+    "Education": "education-training",
+    "Design": "design-creative",
+    "Engineering": "engineer-architects",
+    "HR": "hr-organizational-development",
+    "Legal": "law-legal",
+    "Health": "medical-pharmaceutical",
+    "Marketing": "marketing-sales",
+    "Development": "ngo-development",
+    "Supply chain": "supply-chain-procurement",
+    "Support": "customer-service-call-centre",
+    "Garments": "garments-textile",
+    "Media": "media-advertising-event-management",
+    "Administration": "general-management-admin",
+    "Research": "research-consultancy",
+    "Hospitality": "hospitality-travel-tourism",
+    "Commercial": "commercial",
+    "Regulatory affairs": "company-secretary-regulatory-affairs",
+    "Data entry": "data-entry-operator-bpo",
+    "Delivery": "delivery-man",
+    "Driving": "driver",
+    "E-commerce": "e-commerce-digital-marketing",
+    "Construction and repairs": "electrician-construction-repair",
+    "Graphic design": "graphic-designer",
+    "Healthcare": "healthcare-medical",
+    "Technical trades": "mechanic-technician",
+    "Nursing": "nurse",
+    "Office assistants": "office-assistant-peon",
+    "Production": "production-operation",
+    "Reception": "receptionist-personal-assistant",
+    "Sales representatives": "sales-representative-sr",
+    "Security guards": "security-guard",
+    "Security services": "security-support-service",
+    "Retail": "shopkeeper-showroom-assistant",
+    "Other fields": "others",
+    "Full time": "full-time",
+}.items():
+    FEEDS["BDJobs Live · " + label] = (LIVE + slug + "-jobs", live("private"))
+
+for label, slug in {
+    "Internships": "internship-opportunity",
+    "Part time": "part-time-jobs",
+    "Contracts": "contractual-jobs",
+    "Entry level": "fresher-jobs",
+    "Closing tomorrow": "deadline-tomorrow",
+    "Featured": "hot-jobs",
+    "Remote": "work-from-home",
+}.items():
+    FEEDS["BDJobs Live · " + label] = (LIVE + slug, live("private"))

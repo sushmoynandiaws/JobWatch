@@ -580,6 +580,53 @@ export async function api<T = unknown>(
   }
   return json as T;
 }
+let lastStateEtag = "";
+
+export function resetStateEtag() {
+  lastStateEtag = "";
+}
+
+export async function fetchState(force = false): Promise<State | null> {
+  const headers: Record<string, string> = { "X-JobWatch": "1" };
+  if (!force && lastStateEtag) {
+    headers["If-None-Match"] = lastStateEtag;
+  }
+  const response = await fetch("/api/state", {
+    method: "GET",
+    headers,
+    signal: AbortSignal.timeout(25000),
+  });
+  if (response.status === 304) {
+    return null;
+  }
+  let json: Record<string, unknown> = {};
+  try {
+    json = await response.json();
+  } catch {
+    if (!response.ok) throw new ApiError("Request failed", response.status);
+  }
+  if (!response.ok) {
+    const detail = json.detail;
+    throw new ApiError(
+      typeof detail === "string" && detail ? detail : "Request failed",
+      response.status,
+    );
+  }
+  const etag = response.headers.get("etag") || "";
+  if (etag) lastStateEtag = etag;
+  return json as State;
+}
+
+export type JobDetailExtra = {
+  id: string;
+  raw_excerpt?: string | null;
+  pdf: Job["pdf"];
+};
+
+export function fetchJobDetail(jobId: string): Promise<JobDetailExtra> {
+  return api<JobDetailExtra>(`jobs/${encodeURIComponent(jobId)}/detail`);
+}
+
 export async function semanticSearch(
   q: string,
   sector: string,

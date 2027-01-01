@@ -47,6 +47,8 @@ import {
   datetime,
   dateLabel,
   downloadIcs,
+  fetchJobDetail,
+  fetchState,
   googleCalendarUrl,
   isHttpUrl,
   SAVED_STATUSES,
@@ -57,6 +59,7 @@ import {
   subjectLabel,
   submitCompanyBoard,
   toBnDigits,
+  type JobDetailExtra,
   type LiveSearchResult,
   type SavedMeta,
   type SavedStatus,
@@ -866,6 +869,9 @@ function App() {
   const [liveBusy, setLiveBusy] = useState(false),
     [liveResult, setLiveResult] = useState<LiveSearchResult | null>(null),
     [liveErr, setLiveErr] = useState("");
+  const [detailExtras, setDetailExtras] = useState<
+    Record<string, JobDetailExtra>
+  >({});
   const shareHandled = useRef(false);
   const timer = useRef(0),
     serial = useRef(0),
@@ -880,11 +886,15 @@ function App() {
     open("");
     window.scrollTo({ top: 0 });
   }
-  const reload = async () => {
+  const reload = async (force = false) => {
     const n = ++serial.current;
     try {
-      const data = await api<State>("state");
+      const data = await fetchState(force);
       if (n !== serial.current) return;
+      if (data === null) {
+        fail(false);
+        return;
+      }
       state(data);
       setLiveNewJobs(0);
       fail(false);
@@ -913,6 +923,23 @@ function App() {
   const stateReady = Boolean(s);
   const streamUserId = s?.user?.id ?? 0;
   const streamDisabled = s?.config.live_sse === false;
+  const detailJobId = panel === "detail" ? chosen?.id || "" : "";
+  useEffect(() => {
+    if (!detailJobId || detailExtras[detailJobId]) return;
+    let alive = true;
+    fetchJobDetail(detailJobId)
+      .then((extra) => {
+        if (alive) {
+          setDetailExtras((prev) => ({ ...prev, [detailJobId]: extra }));
+        }
+      })
+      .catch(() => {
+        // Ignore detail prefetch failures; compact state data still renders
+      });
+    return () => {
+      alive = false;
+    };
+  }, [detailJobId, detailExtras]);
   useEffect(() => {
     const syncReset = () => {
       const tok = readResetToken();
@@ -1147,7 +1174,7 @@ function App() {
     lock(true);
     try {
       await api(path, method, body);
-      await reload();
+      await reload(true);
       flash(msg || t("পরিবর্তন সেভ হয়েছে", "Changes saved"));
       return true;
     } catch (e) {
@@ -1170,7 +1197,19 @@ function App() {
     notes = s.notices || [],
     unread = notes.filter((n) => !n.seen).length;
   const current = currentTab;
-  const selected = s.jobs.find((j) => j.id === chosen?.id) || chosen;
+  const baseSelected = s.jobs.find((j) => j.id === chosen?.id) || chosen;
+  const selectedExtra = baseSelected ? detailExtras[baseSelected.id] : undefined;
+  const selected =
+    baseSelected && selectedExtra
+      ? {
+          ...baseSelected,
+          raw_excerpt: selectedExtra.raw_excerpt ?? baseSelected.raw_excerpt,
+          pdf:
+            selectedExtra.pdf && Object.keys(selectedExtra.pdf).length
+              ? selectedExtra.pdf
+              : baseSelected.pdf,
+        }
+      : baseSelected;
   const openJobs = s.jobs.filter((j) => !j.expired && j.liveness !== "dead");
   const savedJobs = s.jobs.filter((j) => s.saved?.includes(j.id));
   const upcoming = s.reminders?.filter((r) => r.status === "pending") || [],

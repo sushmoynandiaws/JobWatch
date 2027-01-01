@@ -232,6 +232,7 @@ def run_crawl(
         jobs_merged += int(teletalk_summary.get("merged") or 0)
 
     liveness_summary: dict | None = None
+    pruned_summary: dict | None = None
     if "liveness" in groups or "all" in groups:
         try:
             from . import liveness
@@ -239,6 +240,7 @@ def run_crawl(
             liveness_summary = liveness.check_open_jobs(max_urls=liveness_max_urls)
         except (ImportError, AttributeError):
             liveness_summary = {"skipped": "liveness_module_unavailable"}
+        pruned_summary = worker.prune_stale_data()
 
     matched_ran = False
     reverse_alerted = 0
@@ -276,6 +278,8 @@ def run_crawl(
         }
     if liveness_summary is not None:
         summary["liveness"] = liveness_summary
+    if pruned_summary is not None:
+        summary["pruned"] = pruned_summary
     if backfill_summary is not None:
         summary["vector_backfill"] = backfill_summary
     return summary

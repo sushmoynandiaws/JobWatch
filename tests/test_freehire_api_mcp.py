@@ -1208,3 +1208,151 @@ def test_community_board_submit_auth_ssrf_probe_pool_and_duplicate(monkeypatch):
         json={"url": "https://boards.greenhouse.io/acme", "name": "Acme Duplicate"},
     )
     assert r_dup.status_code == 409
+
+
+# ---------------------------------------------------------------------------
+# 10. Scale & Speed Protection: Stale Pruning, Lean /api/state ETag 304 & Detail
+# ---------------------------------------------------------------------------
+
+
+def test_prune_stale_data_preserves_user_refs_and_cleans_vectors():
+    m = _mods()
+    c = make_client()
+    uid = signup(c, "prune@example.org", "Prune User")
+    old_day = future_day(-45)
+    mid_day = future_day(-5)
+    open_day = future_day(15)
+    old_ts = m.db.now() - 45 * 86400
+
+    seed_job("pr-old-free", "Expired Unreferenced Role", deadline=old_day)
+    seed_job("pr-old-saved", "Expired Saved Role", deadline=old_day)
+    seed_job("pr-old-rem", "Expired Reminder Role", deadline=old_day)
+    seed_job("pr-old-not", "Expired Notice Role", deadline=old_day)
+    seed_job("pr-old-sub", "Expired Submission Role", deadline=old_day)
+    seed_job("pr-mid-exp", "Recently Expired Role", deadline=mid_day)
+    seed_job("pr-dead", "Dead Open Role", deadline=open_day, liveness_state="dead")
+    seed_job("pr-open", "Active Open Role", deadline=open_day)
+
+    vec = unit_vec(0)
+    with m.db.Session.begin() as tx:
+        for jid in ("pr-old-free", "pr-old-saved", "pr-mid-exp", "pr-dead", "pr-open"):
+            tx.add(m.db.JobVector(job_id=jid, fingerprint="fp-" + jid, vec_json=vec))
+            tx.add(m.db.Analysis(job_id=jid, pdf={"status": "evidence", "quote": "test"}))
+        tx.add(m.db.Saved(user_id=uid, job_id="pr-old-saved", status="applied"))
+        tx.add(m.db.Reminder(user_id=uid, job_id="pr-old-rem", due=m.db.now() + 3600, days_before=1))
+        tx.add(
+            m.db.Notice(
+                user_id=uid,
+                job_id="pr-old-not",
+                kind="match",
+                key="k-pr-not",
+                title="Match",
+                body="Body",
+            )
+        )
+        tx.add(m.db.SocialSubmission(user_id=uid, job_id="pr-old-sub", status="pending"))
+        tx.add(m.db.Token(digest="tok-exp", user_id=uid, kind="session", expires=m.db.now() - 10))
+        tx.add(
+            m.db.SearchCache(
+                query_hash="qh-exp",
+                provider="exa",
+                query_text="old",
+                results=[],
+                expires_at=m.db.now() - 10,
+            )
+        )
+        tx.add(m.db.CaptureEvent(user_id=uid, created=old_ts))
+        tx.add(m.db.AgentRun(user_id=uid, started=old_ts))
+
+    stats = m.worker.prune_stale_data(retention_days=30)
+    assert stats["jobs"] == 2  # pr-old-free + pr-dead
+    assert stats["vectors"] >= 3  # pr-old-free, pr-old-saved (>2d), pr-mid-exp (>2d), pr-dead
+    assert stats["tokens"] >= 1
+    assert stats["search_cache"] == 1
+    assert stats["capture_events"] == 1
+    assert stats["agent_runs"] == 1
+
+    with m.db.Session() as db:
+        assert db.get(m.db.Job, "pr-old-free") is None
+        assert db.get(m.db.Job, "pr-dead") is None
+        assert db.get(m.db.Analysis, "pr-old-free") is None
+        # User-referenced and recently expired/open jobs MUST survive
+        assert db.get(m.db.Job, "pr-old-saved") is not None
+        assert db.get(m.db.Job, "pr-old-rem") is not None
+        assert db.get(m.db.Job, "pr-old-not") is not None
+        assert db.get(m.db.Job, "pr-old-sub") is not None
+        assert db.get(m.db.Job, "pr-mid-exp") is not None
+        assert db.get(m.db.Job, "pr-open") is not None
+        # Open job vector survives; expired/dead vectors removed
+        assert db.get(m.db.JobVector, "pr-open") is not None
+        assert db.get(m.db.JobVector, "pr-mid-exp") is None
+        assert db.get(m.db.JobVector, "pr-dead") is None
+
+
+def test_state_etag_304_compact_payload_and_detail_isolation():
+    m = _mods()
+    c1 = make_client()
+    c2 = make_client()
+    u1 = signup(c1, "u1@example.org", "User One")
+    signup(c2, "u2@example.org", "User Two")
+
+    long_quote = "Requirement: " + ("BSc in CSE with strong Python experience. " * 12)
+    seed_job(
+        "det-pub-1",
+        "Python Backend Engineer",
+        raw_excerpt="Full raw circular excerpt text for detail view.",
+    )
+    with m.db.Session.begin() as tx:
+        tx.add(
+            m.db.Analysis(
+                job_id="det-pub-1",
+                pdf={
+                    "status": "evidence",
+                    "method": "PDF",
+                    "version": 4,
+                    "hash": "abc123",
+                    "attachments": 2,
+                    "quote": long_quote,
+                },
+                checked=m.db.now(),
+            )
+        )
+    seed_job(
+        "det-priv-1",
+        "Private Captured Role",
+        scope="personal",
+        owner_id=u1,
+        raw_excerpt="Secret personal note excerpt",
+    )
+
+    # 1. /api/state returns ETag and compact job representation
+    r1 = c1.get("/api/state")
+    assert r1.status_code == 200
+    etag1 = r1.headers.get("etag")
+    assert etag1 and etag1.startswith('W/"')
+    pub = next(j for j in r1.json()["jobs"] if j["id"] == "det-pub-1")
+    assert "raw_excerpt" not in pub
+    assert "version" not in pub["pdf"]
+    assert "hash" not in pub["pdf"]
+    assert len(pub["pdf"]["quote"]) <= 240
+
+    # 2. Matching If-None-Match returns 304 with empty body
+    r_304 = c1.get("/api/state", headers={"If-None-Match": etag1})
+    assert r_304.status_code == 304
+    assert r_304.content == b""
+
+    # 3. Mutating user state invalidates ETag immediately
+    assert c1.post("/api/save/det-pub-1").status_code == 200
+    r2 = c1.get("/api/state", headers={"If-None-Match": etag1})
+    assert r2.status_code == 200
+    assert r2.headers.get("etag") != etag1
+
+    # 4. /api/jobs/{jid}/detail returns full raw_excerpt & full pdf and enforces personal isolation
+    d_pub = c1.get("/api/jobs/det-pub-1/detail")
+    assert d_pub.status_code == 200
+    assert d_pub.json()["raw_excerpt"] == "Full raw circular excerpt text for detail view."
+    assert d_pub.json()["pdf"]["quote"] == long_quote
+
+    assert c1.get("/api/jobs/det-priv-1/detail").status_code == 200
+    assert c2.get("/api/jobs/det-priv-1/detail").status_code == 404
+    assert make_client().get("/api/jobs/det-priv-1/detail").status_code == 404

@@ -27,7 +27,7 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from . import (
@@ -57,7 +57,9 @@ from .db import (
     ROOT,
     AgentRun,
     AgentWatch,
+    Analysis,
     Audit,
+    CaptureEvent,
     Delivery,
     EmployerSubmission,
     Job,
@@ -1087,12 +1089,29 @@ def run_dict(r):
     )
 
 
-def serialize_job(j, u=None, *, expired: bool = False):
+def _compact_pdf(raw_pdf: dict | None) -> dict:
+    if not raw_pdf:
+        return {}
+    out = {
+        k: v
+        for k, v in raw_pdf.items()
+        if k not in ("version", "hash", "attachments")
+    }
+    quote = out.get("quote")
+    if isinstance(quote, str) and len(quote) > 240:
+        out["quote"] = quote[:239].rstrip() + "…"
+    return out
+
+
+def serialize_job(j, u=None, *, expired: bool = False, compact: bool = False):
+    col_names = (
+        "id title org sector grade info location source deadline closes url first_seen scope origin_kind trust trust_tier work_mode seniority salary_text"
+        if compact
+        else "id title org sector grade info location source deadline closes url first_seen scope origin_kind trust trust_tier raw_excerpt work_mode seniority salary_text"
+    )
+    raw_pdf = (j.analysis.pdf if j.analysis else {}) or {}
     out = dict(
-        **fields(
-            j,
-            "id title org sector grade info location source deadline closes url first_seen scope origin_kind trust trust_tier raw_excerpt work_mode seniority salary_text",
-        ),
+        **fields(j, col_names),
         liveness=liveness.effective_liveness(j),
         categories=list(
             job_categories(
@@ -1102,10 +1121,22 @@ def serialize_job(j, u=None, *, expired: bool = False):
         expired=expired,
         also_seen_on=list(j.also_seen_on or []),
         scam_flags=list(j.scam_flags or []),
-        pdf=(j.analysis.pdf if j.analysis else {}) or {},
+        pdf=_compact_pdf(raw_pdf) if compact else raw_pdf,
         **assess(j, u.profile if u else {}),
     )
     return out
+
+
+@app.get("/api/jobs/{jid}/detail")
+def job_detail(jid: str, u=OPTIONAL, db=DB):
+    j = db.get(Job, jid)
+    if not j or (j.scope != "public" and (not u or j.owner_id != u.id)):
+        raise HTTPException(404, "Job not found.")
+    return {
+        "id": j.id,
+        "raw_excerpt": j.raw_excerpt,
+        "pdf": (j.analysis.pdf if j.analysis else {}) or {},
+    }
 
 
 def radar_topic_dict(t):
@@ -1160,8 +1191,156 @@ def inbox(db, u):
     ]
 
 
+def _state_etag(db, u, cur_today: str, cur_ts: int) -> str:
+    """Compute a fast weak ETag using lightweight SQL aggregates before serializing all jobs."""
+    scope_cond = (
+        or_(Job.scope == "public", Job.owner_id == u.id)
+        if u
+        else Job.scope == "public"
+    )
+    job_agg = db.execute(
+        select(
+            func.count(Job.id),
+            func.max(Job.first_seen),
+            func.max(Job.last_seen),
+        ).where(
+            scope_cond,
+            Job.liveness != "dead",
+            Job.deadline >= cur_today,
+            or_(Job.closes.is_(None), Job.closes > cur_ts),
+        )
+    ).one()
+    src_agg = db.execute(
+        select(
+            func.count(Source.name),
+            func.max(Source.checked),
+            func.max(Source.success),
+        )
+    ).one()
+    ana_agg = db.execute(
+        select(func.count(Analysis.job_id), func.max(Analysis.checked))
+    ).one()
+    vec_cnt = int(db.scalar(select(func.count(JobVector.job_id))) or 0)
+    audit_max = int(db.scalar(select(func.max(Audit.id))) or 0)
+    msg_cfg = messaging.configured()
+    search_ok, search_prov = search_providers.configured()
+    parts: list = [
+        cur_today,
+        worker.sync_lock.locked(),
+        tuple(job_agg),
+        tuple(src_agg),
+        tuple(ana_agg),
+        vec_cnt,
+        audit_max,
+        tuple(sorted(msg_cfg.items())),
+        search_ok,
+        search_prov,
+        bool(vector_rag.embeddings_url()),
+        _google_configured(),
+        gateway.provider(),
+    ]
+    if u:
+        saved_agg = db.execute(
+            select(func.count(Saved.job_id), func.max(Saved.updated)).where(
+                Saved.user_id == u.id
+            )
+        ).one()
+        rem_agg = db.execute(
+            select(
+                func.count(Reminder.id),
+                func.max(Reminder.id),
+                func.count(Reminder.id).filter(Reminder.status == "pending"),
+            ).where(Reminder.user_id == u.id)
+        ).one()
+        not_agg = db.execute(
+            select(
+                func.count(Notice.id),
+                func.max(Notice.id),
+                func.count(Notice.id).filter(Notice.seen.is_(False)),
+            ).where(Notice.user_id == u.id)
+        ).one()
+        del_agg = db.execute(
+            select(
+                func.count(Delivery.id),
+                func.max(Delivery.attempts),
+                func.count(Delivery.id).filter(Delivery.status == "accepted"),
+            )
+            .join(Notice, Notice.id == Delivery.notice_id)
+            .where(Notice.user_id == u.id)
+        ).one()
+        watch_agg = db.execute(
+            select(
+                func.count(AgentWatch.id),
+                func.max(AgentWatch.id),
+                func.max(AgentWatch.last_run),
+            ).where(AgentWatch.user_id == u.id)
+        ).one()
+        run_cnt = int(
+            db.scalar(select(func.count(AgentRun.id)).where(AgentRun.user_id == u.id))
+            or 0
+        )
+        cap_cnt = int(
+            db.scalar(
+                select(func.count(CaptureEvent.id)).where(CaptureEvent.user_id == u.id)
+            )
+            or 0
+        )
+        push_cnt = int(
+            db.scalar(
+                select(func.count(PushSubscription.id)).where(
+                    PushSubscription.user_id == u.id
+                )
+            )
+            or 0
+        )
+        clip_cnt = int(
+            db.scalar(
+                select(func.count(Token.digest)).where(
+                    Token.user_id == u.id,
+                    Token.kind == "clipper",
+                    Token.expires > cur_ts,
+                )
+            )
+            or 0
+        )
+        parts.extend(
+            [
+                u.id,
+                u.name,
+                u.email,
+                u.admin,
+                effective(u),
+                u.pro_until,
+                u.verified,
+                u.mail_on,
+                u.tg_on,
+                u.push_on,
+                json.dumps(u.profile or {}, sort_keys=True, ensure_ascii=False),
+                tuple(saved_agg),
+                tuple(rem_agg),
+                tuple(not_agg),
+                tuple(del_agg),
+                tuple(watch_agg),
+                run_cnt,
+                cap_cnt,
+                push_cnt,
+                clip_cnt,
+            ]
+        )
+    digest = hashlib.sha256(
+        json.dumps(parts, default=str, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()[:20]
+    return f'W/"{digest}"'
+
+
 @app.get("/api/state")
-def state(u=OPTIONAL, db=DB):
+def state(req: Request, u=OPTIONAL, db=DB):
+    cur_today = today()
+    cur_ts = now()
+    etag = _state_etag(db, u, cur_today, cur_ts)
+    if (req.headers.get("if-none-match") or "").strip() == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+
     jobs = worker.open_jobs(db, u.id if u else None)
     open_ids = {j.id for j in jobs}
     extra_saved_jobs: list[Job] = []
@@ -1169,7 +1348,6 @@ def state(u=OPTIONAL, db=DB):
     personal = {}
     if u:
         saved_rows = list(db.scalars(select(Saved).where(Saved.user_id == u.id)))
-        cur_today = today()
         tracked_expired_ids = [
             s.job_id
             for s in saved_rows
@@ -1248,7 +1426,7 @@ def state(u=OPTIONAL, db=DB):
             "clipper_configured": has_clipper,
         }
     msg_cfg = messaging.configured()
-    return dict(
+    payload = dict(
         **personal,
         config={
             **msg_cfg,
@@ -1277,10 +1455,11 @@ def state(u=OPTIONAL, db=DB):
             "vector_backend": "pgvector" if has_pgvector() else "numpy",
         },
         jobs=[
-            *(serialize_job(j, u, expired=False) for j in jobs),
-            *(serialize_job(j, u, expired=True) for j in extra_saved_jobs),
+            *(serialize_job(j, u, expired=False, compact=True) for j in jobs),
+            *(serialize_job(j, u, expired=True, compact=True) for j in extra_saved_jobs),
         ],
     )
+    return JSONResponse(payload, headers={"ETag": etag})
 
 
 @app.get("/api/search/semantic")

@@ -186,10 +186,27 @@ def _fingerprint(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
+def _read_pg_embedding(db, job_id: str) -> list[float] | None:
+    raw = db.execute(
+        text("SELECT embedding::text FROM job_vectors WHERE job_id = :jid"),
+        {"jid": job_id},
+    ).scalar()
+    if not raw or not isinstance(raw, str):
+        return None
+    parts = [p.strip() for p in raw.strip("[]").split(",") if p.strip()]
+    if len(parts) != EMBED_DIM:
+        return None
+    try:
+        return [float(p) for p in parts]
+    except ValueError:
+        return None
+
+
 def upsert_job_vector(job_id: str) -> list[float] | None:
     """Embed a public open job if changed, outside any DB write lock."""
     if not embeddings_url():
         return None
+    pg = has_pgvector()
     # Phase A (short read): inspect job and cached vector
     with Session() as rdb:
         job = rdb.get(Job, job_id)
@@ -205,13 +222,13 @@ def upsert_job_vector(job_id: str) -> list[float] | None:
             return None
         fp = _fingerprint(content)
         existing = rdb.get(JobVector, job_id)
-        if (
-            existing
-            and existing.fingerprint == fp
-            and isinstance(existing.vec_json, list)
-            and len(existing.vec_json) == EMBED_DIM
-        ):
-            return list(existing.vec_json)
+        if existing and existing.fingerprint == fp:
+            if isinstance(existing.vec_json, list) and len(existing.vec_json) == EMBED_DIM:
+                return list(existing.vec_json)
+            if pg:
+                cached_pg = _read_pg_embedding(rdb, job_id)
+                if cached_pg is not None:
+                    return cached_pg
 
     # Phase B (NO open DB transaction): call embeddings endpoint
     vecs = embed_texts([content])
@@ -219,7 +236,8 @@ def upsert_job_vector(job_id: str) -> list[float] | None:
         return None
     vec = vecs[0]
 
-    # Phase C (short write tx): persist vec_json + optional pgvector column
+    # Phase C (short write tx): persist binary pgvector (skip duplicate JSON on PG) or vec_json
+    stored_json = [] if pg else vec
     with Session.begin() as wdb:
         if not wdb.get(Job, job_id):
             return None
@@ -230,7 +248,7 @@ def upsert_job_vector(job_id: str) -> list[float] | None:
                     JobVector(
                         job_id=job_id,
                         fingerprint=fp,
-                        vec_json=vec,
+                        vec_json=stored_json,
                         updated=ts,
                     )
                 )
@@ -239,10 +257,10 @@ def upsert_job_vector(job_id: str) -> list[float] | None:
             row = wdb.get(JobVector, job_id)
             if row:
                 row.fingerprint = fp
-                row.vec_json = vec
+                row.vec_json = stored_json
                 row.updated = ts
                 wdb.flush()
-        if has_pgvector():
+        if pg:
             wdb.execute(
                 text(
                     "UPDATE job_vectors SET embedding = CAST(:vec AS vector(768)) "
@@ -550,13 +568,14 @@ def backfill_open_jobs(batch_size: int = 25, max_jobs: int = 150) -> dict:
                 for (jid, fp, _content), vec in zip(batch, vecs, strict=True):
                     if not wdb.get(Job, jid):
                         continue
+                    stored_json = [] if pg else vec
                     try:
                         with wdb.begin_nested():
                             wdb.merge(
                                 JobVector(
                                     job_id=jid,
                                     fingerprint=fp,
-                                    vec_json=vec,
+                                    vec_json=stored_json,
                                     updated=ts,
                                 )
                             )
@@ -565,7 +584,7 @@ def backfill_open_jobs(batch_size: int = 25, max_jobs: int = 150) -> dict:
                         row = wdb.get(JobVector, jid)
                         if row:
                             row.fingerprint = fp
-                            row.vec_json = vec
+                            row.vec_json = stored_json
                             row.updated = ts
                             wdb.flush()
                     if pg:

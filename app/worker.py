@@ -2,13 +2,30 @@ import inspect as _inspect
 import logging
 import os
 import threading
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
 import httpx
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, or_, select, text
 
 from . import enrichment
-from .db import Job, Notice, Reminder, Saved, Session, Source, Token, User, now
+from .db import (
+    AgentRun,
+    Analysis,
+    CaptureEvent,
+    Job,
+    JobVector,
+    Notice,
+    Reminder,
+    Saved,
+    SearchCache,
+    Session,
+    SocialSubmission,
+    Source,
+    Token,
+    User,
+    has_pgvector,
+    now,
+)
 from .matching import assess, reasons, should_notify
 from .messaging import deliver, notify, telegram_updates
 from .sources import (
@@ -42,6 +59,149 @@ read_documents = threading.Event()
 matching_lock = threading.Lock()
 _catalog_bootstrapped = False
 _catalog_lock = threading.Lock()
+_last_prune_ts = 0
+_last_vec_catchup_ts = 0
+_vec_catchup_backoff = 60
+
+
+def prune_stale_data(retention_days: int = 30) -> dict:
+    """Prune expired/dead vectors, old unreferenced jobs, and expired transient rows."""
+    days = max(7, int(retention_days or 30))
+    cur_date = date.fromisoformat(today())
+    vec_cutoff = (cur_date - timedelta(days=2)).isoformat()
+    job_cutoff = (cur_date - timedelta(days=days)).isoformat()
+    cur_ts = now()
+    log_cutoff = cur_ts - days * 86400
+
+    pruned_vectors = 0
+    pruned_jobs = 0
+    pruned_tokens = 0
+    pruned_cache = 0
+    pruned_captures = 0
+    pruned_runs = 0
+
+    with Session.begin() as db:
+        # 1. Remove vectors for dead or >2-day expired jobs (never queried by search)
+        stale_vec_ids = list(
+            db.scalars(
+                select(JobVector.job_id)
+                .join(Job, Job.id == JobVector.job_id)
+                .where(or_(Job.deadline < vec_cutoff, Job.liveness == "dead"))
+            )
+        )
+        for i in range(0, len(stale_vec_ids), 500):
+            chunk = stale_vec_ids[i : i + 500]
+            res = db.execute(delete(JobVector).where(JobVector.job_id.in_(chunk)))
+            pruned_vectors += int(res.rowcount or 0)
+
+        # 2. On pgvector, drop duplicate JSON float copies once binary embedding exists
+        if has_pgvector():
+            db.execute(
+                text(
+                    "UPDATE job_vectors SET vec_json = '[]'::json "
+                    "WHERE embedding IS NOT NULL "
+                    "AND json_typeof(vec_json) = 'array' "
+                    "AND json_array_length(vec_json) > 0"
+                )
+            )
+
+    # 3. Prune 30+ day expired or dead jobs that have ZERO user references
+    with Session() as rdb:
+        protected = set(rdb.scalars(select(Saved.job_id)))
+        protected.update(rdb.scalars(select(Reminder.job_id)))
+        protected.update(
+            jid for jid in rdb.scalars(select(Notice.job_id)) if jid is not None
+        )
+        protected.update(rdb.scalars(select(SocialSubmission.job_id)))
+        candidate_ids = list(
+            rdb.scalars(
+                select(Job.id).where(
+                    or_(Job.deadline < job_cutoff, Job.liveness == "dead")
+                )
+            )
+        )
+    prune_ids = [jid for jid in candidate_ids if jid not in protected]
+    for i in range(0, len(prune_ids), 500):
+        chunk = prune_ids[i : i + 500]
+        with Session.begin() as db:
+            db.execute(delete(JobVector).where(JobVector.job_id.in_(chunk)))
+            db.execute(delete(Analysis).where(Analysis.job_id.in_(chunk)))
+            res = db.execute(delete(Job).where(Job.id.in_(chunk)))
+            pruned_jobs += int(res.rowcount or 0)
+
+    # 4. Transient table hygiene
+    with Session.begin() as db:
+        pruned_tokens = int(
+            db.execute(delete(Token).where(Token.expires <= cur_ts)).rowcount or 0
+        )
+        pruned_cache = int(
+            db.execute(
+                delete(SearchCache).where(SearchCache.expires_at <= cur_ts)
+            ).rowcount
+            or 0
+        )
+        pruned_captures = int(
+            db.execute(
+                delete(CaptureEvent).where(CaptureEvent.created < log_cutoff)
+            ).rowcount
+            or 0
+        )
+        pruned_runs = int(
+            db.execute(delete(AgentRun).where(AgentRun.started < log_cutoff)).rowcount
+            or 0
+        )
+
+    return {
+        "jobs": pruned_jobs,
+        "vectors": pruned_vectors,
+        "tokens": pruned_tokens,
+        "search_cache": pruned_cache,
+        "capture_events": pruned_captures,
+        "agent_runs": pruned_runs,
+    }
+
+
+def _maybe_prune_stale() -> None:
+    global _last_prune_ts
+    cur_ts = now()
+    if cur_ts - _last_prune_ts < 6 * 3600:
+        return
+    _last_prune_ts = cur_ts
+    try:
+        stats = prune_stale_data()
+        if stats["jobs"] or stats["vectors"]:
+            log.info(
+                "Pruned stale data: jobs=%d vectors=%d cache=%d",
+                stats["jobs"],
+                stats["vectors"],
+                stats["search_cache"],
+            )
+    except Exception as exc:  # noqa: BLE001 - never crash sync loop on cleanup error
+        log.warning("Stale data pruning failed: %s", type(exc).__name__)
+
+
+def _maybe_kick_vector_backfill() -> None:
+    """Trigger bounded non-blocking pgvector catchup when un-embedded open jobs exist."""
+    global _last_vec_catchup_ts
+    from . import vector_rag
+
+    if not vector_rag.embeddings_url() or vector_rag.backfill_lock.locked():
+        return
+    cur_ts = now()
+    if cur_ts - _last_vec_catchup_ts < _vec_catchup_backoff:
+        return
+    _last_vec_catchup_ts = cur_ts
+
+    def _run():
+        global _vec_catchup_backoff
+        try:
+            res = vector_rag.backfill_open_jobs(batch_size=25, max_jobs=200)
+            _vec_catchup_backoff = 60 if int(res.get("remaining") or 0) > 0 else 600
+        except Exception as exc:  # noqa: BLE001 - isolate background catchup
+            _vec_catchup_backoff = 600
+            log.warning("Background vector catchup failed: %s", type(exc).__name__)
+
+    threading.Thread(target=_run, daemon=True).start()
 
 
 def bootstrap_live_engine() -> None:
@@ -592,9 +752,10 @@ def sync(stop=None):
             vector_rag.reverse_match_many(all_new)
         if vector_rag.embeddings_url():
             try:
-                vector_rag.backfill_open_jobs(batch_size=25, max_jobs=100)
+                vector_rag.backfill_open_jobs(batch_size=25, max_jobs=400)
             except Exception as exc:  # noqa: BLE001 - isolate vector backfill errors
                 log.warning("Vector backfill failed: %s", type(exc).__name__)
+        _maybe_prune_stale()
     finally:
         sync_lock.release()
 
@@ -739,6 +900,8 @@ def loop(stop, task):
                     sync_fast_builtins(stop)
                 elif custom_tick % 6 == 0 and not stop.is_set():
                     sync_fast_builtins(stop, names=ULTRA_FAST_NAMES)
+                elif custom_tick % 9 == 4 and not stop.is_set():
+                    _maybe_kick_vector_backfill()
             elif task == "scout":
                 agent_scout.run_due_watches(stop)
             elif task == "radar":

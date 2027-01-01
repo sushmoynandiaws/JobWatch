@@ -651,7 +651,7 @@ def test_global_radar_seed_crud_nonblocking_run_and_live_search(monkeypatch):
     # Presets endpoint works for admin, 403 for non-admin
     assert free_c.get("/api/admin/presets").status_code == 403
     presets = admin_c.get("/api/admin/presets").json()["presets"]
-    assert any("reliefweb.int" in p["url"] for p in presets)
+    assert any("weworkremotely.com" in p["url"] for p in presets)
 
     # Create / update / delete custom radar topic
     cr = admin_c.post(

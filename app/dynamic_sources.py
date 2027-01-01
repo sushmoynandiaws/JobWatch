@@ -22,14 +22,14 @@ from .sources import date_from_bn, normalize, record, today
 
 RECOMMENDED_PRESETS = [
     {
-        "id": "reliefweb-bd",
-        "name": "ReliefWeb Bangladesh (UN & INGO)",
+        "id": "weworkremotely-rss",
+        "name": "We Work Remotely (Global Remote RSS)",
         "kind": "rss",
-        "url": "https://reliefweb.int/jobs/rss.xml?search=country.iso3%3ABGD",
+        "url": "https://weworkremotely.com/remote-jobs.rss",
         "sector": "private",
-        "interval_min": 60,
-        "config": {"org": "ReliefWeb"},
-        "description": "Hundreds of official UN, INGO, and humanitarian openings in Bangladesh via open RSS.",
+        "interval_min": 120,
+        "config": {"org": "We Work Remotely"},
+        "description": "Verified open RSS feed of global remote tech, product, and design openings.",
     },
     {
         "id": "google-alerts-template",
@@ -67,7 +67,10 @@ RECOMMENDED_PRESETS = [
         "url": "",
         "sector": "govt",
         "interval_min": 30,
-        "config": {"channel": "bdgovtjobcircular"},
+        "config": {
+            "channel": "",
+            "instructions": "Enter any active public Telegram channel username (without @) that has a public t.me/s/<channel> preview.",
+        },
         "description": "Reads public t.me/s/<channel> Bangladesh job mirrors (5–15 min latency) with Bangla OCR.",
     },
 ]

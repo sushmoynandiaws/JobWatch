@@ -311,7 +311,7 @@ def upsert_canonical_job(db, row: dict) -> tuple[Job | None, bool, bool]:
             match.raw_excerpt = row["raw_excerpt"]
         for fk in ("work_mode", "seniority", "salary_text"):
             val = (row.get(fk) or extracted_facets.get(fk) or "").strip()
-            if not getattr(match, fk, "") and val:
+            if val and (row.get(fk) or not getattr(match, fk, "")):
                 setattr(match, fk, val)
         merged_flags = list(dict.fromkeys([*(match.scam_flags or []), *incoming_flags]))
         match.scam_flags = merged_flags

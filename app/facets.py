@@ -35,23 +35,39 @@ _ONSITE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Seniority patterns (checked on title first, then body for explicit cues)
+# Seniority patterns (checked on title + explicit experience rules)
 _FRESHER_TITLE_RE = re.compile(
     _nfc(
         r"(?:\b(?:management\s+trainee(?:\s+officer)?|mto|probationary\s+officer|"
-        r"fresher(?:s)?|entry[- ]?level|junior|jr\.?|graduate\s+(?:trainee|engineer|developer|analyst|program))\b|"
-        r"ফ্রেশার|অভিজ্ঞতা\s*ছাড়াই|সদ্য\s*স্নাতক)"
+        r"trainee\s+assistant\s+officer|tao|fresher(?:s)?|entry[- ]?level|junior|jr\.?|"
+        r"graduate\s+(?:trainee|engineer|developer|analyst|program))\b|"
+        r"ফ্রেশার|জুনিয়র|জুনিয়র|অভিজ্ঞতা\s*ছাড়াই|অভিজ্ঞতা\s*ছাড়াই|সদ্য\s*স্নাতক|"
+        r"স্নাতক\s*পাসেই\s*আবেদন|এইচএসসি\s*পাসেই\s*আবেদন)"
     ),
     re.IGNORECASE,
 )
-_INTERN_TITLE_RE = re.compile(
-    _nfc(r"(?:\b(?:intern(?:ship)?|trainee)\b|ইন্টার্নি|শিক্ষানবিশ)"),
+_INTERN_ONLY_TITLE_RE = re.compile(
+    _nfc(r"(?:\b(?:intern(?:ship)?)\b|ইন্টার্নি|ইন্টার্ন|শিক্ষানবিশ)"),
+    re.IGNORECASE,
+)
+_TRAINEE_TITLE_RE = re.compile(
+    _nfc(r"(?:\b(?:trainee|apprentice)\b|অ্যাপ্রেন্টিস)"),
     re.IGNORECASE,
 )
 _SENIOR_TITLE_RE = re.compile(
     _nfc(
-        r"(?:\b(?:senior|sr\.?|lead|principal|staff|head\s+of|manager|director|"
-        r"svp|vp|chief|cto|ceo|cfo)\b|সিনিয়র|প্রিন্সিপাল)"
+        r"(?:\b(?:senior|sr\.?|lead|principal|head\s+of|manager|director|"
+        r"svp|vp|chief|cto|ceo|cfo|professors?|"
+        r"staff\s+(?:[a-z]+\s+)?(?:engineer|developer|software|scientist|designer|"
+        r"architect|product|sre|devops|analyst|researcher))\b|সিনিয়র|সিনিয়র|প্রিন্সিপাল|অধ্যাপক)"
+    ),
+    re.IGNORECASE,
+)
+_NA_SKIP_TITLE_RE = re.compile(
+    _nfc(
+        r"(?:\b(?:advocate|advisor|consultant|company\s+secretary|counsel|"
+        r"specialist|physician|surgeon|dermatologist|cardiologist|gynecologist|"
+        r"dean|registrar|chancellor|chairman)\b|আইনজীবী|পরামর্শক|বিশেষজ্ঞ)"
     ),
     re.IGNORECASE,
 )
@@ -61,38 +77,64 @@ _MID_TITLE_RE = re.compile(
 )
 
 _INTERN_BODY_RE = re.compile(
-    _nfc(r"(?:\b(?:internship|intern\s+position|summer\s+intern)\b|ইন্টার্নি|শিক্ষানবিশ)"),
+    _nfc(
+        r"(?:\b(?:paid\s+internship|internship\s+(?:opportunity|program|position|role|vacancy)|"
+        r"intern\s+position|summer\s+intern|job\s*type\s*:\s*intern)\b|ইন্টার্নি|শিক্ষানবিশ)"
+    ),
     re.IGNORECASE,
 )
 _FRESHER_BODY_RE = re.compile(
     _nfc(
-        r"(?:\b(?:fresher(?:s)?(?:\s+are)?(?:\s+encouraged)?|entry[- ]?level|"
-        r"no\s+experience\s+(?:required|needed)|0\s*[-–]\s*1\s*years?|"
+        r"(?:\b(?:fresher(?:s)?(?:\s+are)?(?:\s+(?:also\s+|highly\s+)?(?:encouraged|welcome))?|"
+        r"entry[- ]?level|no\s+(?:prior\s+)?experience\s+(?:is\s+)?(?:required|needed)|"
+        r"experience\s+(?:is\s+)?not\s+(?:required|mandatory)|"
+        r"at\s+most\s+1\s*years?|0\s*(?:[-–—]|to)\s*[1-3]\s*years?|"
         r"management\s+trainee|probationary\s+officer)\b|"
-        r"ফ্রেশার|অভিজ্ঞতা\s*ছাড়াই|সদ্য\s*স্নাতক)"
+        r"ফ্রেশার|অভিজ্ঞতা\s*ছাড়াই|অভিজ্ঞতা\s*ছাড়াই|অভিজ্ঞতা\s*নিষ্প্রয়োজন|অভিজ্ঞতা\s*লাগবে\s*না|"
+        r"সদ্য\s*স্নাতক|স্নাতক\s*পাসেই\s*আবেদন|এইচএসসি\s*পাসেই\s*আবেদন)"
     ),
+    re.IGNORECASE,
+)
+_NA_EXP_RE = re.compile(r"(?:^|·\s*)NA(?:\s*·|$)")
+_EXP_RANGE_RE = re.compile(
+    r"(?<!\d)([0-9]{1,2})\s*(?:[-–—]|to|থেকে)\s*([0-9]{1,2})\s*(?:years?|yrs?|বছর)\b",
+    re.IGNORECASE,
+)
+_EXP_MIN_RE = re.compile(
+    r"(?:\b(?:at\s+least|min(?:imum)?)|কমপক্ষে|ন্যূনতম)\s*([0-9]{1,2})\+?\s*(?:years?|yrs?|বছর)\b|"
+    r"(?<!\d)([1-9]|1[0-5])\+\s*(?:years?|yrs?)\b",
+    re.IGNORECASE,
+)
+_EXP_NON_WORK_BEFORE_RE = re.compile(
+    r"(?:\b(?:age|aged|old|bachelor|honours|honors|degree|diploma|course|ssc|hsc|"
+    r"graduation|valid|contract|bond|probation)\b|বয়স|বয়স)",
+    re.IGNORECASE,
+)
+_EXP_NON_WORK_AFTER_RE = re.compile(
+    r"^\s*(?:old|of\s+age|bachelor|honours|honors|degree|diploma|graduation|"
+    r"program|course|contract|probation|বয়স|বয়স)\b",
     re.IGNORECASE,
 )
 _SENIOR_BODY_RE = re.compile(
     _nfc(
         r"(?:\b(?:senior[- ]?level|(?:[5-9]|1[0-5])\+?\s*years?\s+(?:of\s+)?experience)\b|"
-        r"সিনিয়র\s*লেভেল)"
+        r"সিনিয়র\s*লেভেল|সিনিয়র\s*লেভেল)"
     ),
     re.IGNORECASE,
 )
 _MID_BODY_RE = re.compile(
     _nfc(
-        r"(?:\b(?:mid[- ]?level|[2-4]\s*[-–]\s*[4-6]\s*years?\s+(?:of\s+)?experience|"
+        r"(?:\b(?:mid[- ]?level|[2-4]\s*(?:[-–—]|to)\s*[4-6]\s*years?\s+(?:of\s+)?experience|"
         r"[2-4]\+?\s*years?\s+(?:of\s+)?experience)\b|মিড[- ]?লেভেল)"
     ),
     re.IGNORECASE,
 )
 
 # Salary extraction patterns (prefix-currency and suffix-currency)
-_NUM = r"[0-9০-৯]{1,3}(?:,[0-9০-৯]{2,3})*(?:\.[0-9০-৯]+)?|[0-9০-৯]+(?:\.[0-9০-৯]+)?"
+_NUM = r"[0-9০-৯]{1,3}(?:,[0-9০-৯]{2,3})+(?:\.[0-9০-৯]+)?|[0-9০-৯]+(?:\.[0-9০-৯]+)?"
 _MULT = r"(?:\s*(?:k|K|lakh|lac|লাখ))?"
 _AMT = rf"(?:{_NUM}){_MULT}"
-_UNIT = r"(?:\s*(?:/\s*(?:mo(?:nth)?|yr|year|annum)|per\s+(?:month|year|annum)|monthly|মাসিক))?"
+_UNIT = r"(?:\s*\(?\s*(?:/\s*(?:mo(?:nth)?|yr|year|annum)|per\s+(?:month|year|annum)|monthly|মাসিক)\s*\)?)?"
 
 _PREFIX_CUR = r"(?:\b(?:BDT\b|Tk\.?(?=[\s0-9০-৯])|Taka\b|USD\b|EUR\b|GBP\b)|US\$|৳|\$|€|£)"
 _SALARY_PREFIX_RE = re.compile(
@@ -161,20 +203,77 @@ def _extract_work_mode(primary: str, secondary: str) -> str:
     return ""
 
 
-def _extract_seniority(title: str, body: str) -> str:
+def _experience_years(body: str) -> tuple[int | None, int | None]:
+    """Return (min_years, max_years) from explicit work-experience clauses, ignoring age/degree."""
+    if not body:
+        return None, None
+    norm = body.translate(_BN_DIGITS)
+    best_lo: int | None = None
+    best_hi: int | None = None
+
+    for m in _EXP_RANGE_RE.finditer(norm):
+        lo, hi = int(m.group(1)), int(m.group(2))
+        if lo > hi or lo > 18 or hi > 22:
+            continue
+        before = re.split(r"[·\n.।]", norm[max(0, m.start() - 28) : m.start()])[-1]
+        after = re.split(r"[·\n.।]", norm[m.end() : m.end() + 24])[0]
+        if _EXP_NON_WORK_BEFORE_RE.search(before) or _EXP_NON_WORK_AFTER_RE.search(after):
+            continue
+        if best_lo is None or lo < best_lo:
+            best_lo, best_hi = lo, hi
+
+    for m in _EXP_MIN_RE.finditer(norm):
+        raw_num = m.group(1) or m.group(2)
+        if not raw_num:
+            continue
+        lo = int(raw_num)
+        if lo > 18:
+            continue
+        before = re.split(r"[·\n.।]", norm[max(0, m.start() - 28) : m.start()])[-1]
+        after = re.split(r"[·\n.।]", norm[m.end() : m.end() + 24])[0]
+        if _EXP_NON_WORK_BEFORE_RE.search(before) or _EXP_NON_WORK_AFTER_RE.search(after):
+            continue
+        if best_lo is None or lo < best_lo:
+            best_lo, best_hi = lo, None
+
+    return best_lo, best_hi
+
+
+def _extract_seniority(title: str, body: str, info: str = "") -> str:
+    min_exp, max_exp = _experience_years(body)
+
     if title:
-        if _FRESHER_TITLE_RE.search(title):
-            return "fresher"
-        if _INTERN_TITLE_RE.search(title):
+        if _INTERN_ONLY_TITLE_RE.search(title) and (min_exp is None or min_exp <= 1):
             return "intern"
         if _SENIOR_TITLE_RE.search(title):
             return "senior"
+
+    # Explicit required experience overrides noisy "Junior/Trainee/Fresher" titles.
+    if min_exp is not None:
+        if min_exp >= 5:
+            return "senior"
+        if min_exp >= 2:
+            return "mid"
+        if min_exp == 1:
+            if max_exp is not None and max_exp >= 3:
+                return "mid"
+            return ""
+
+    if title:
+        if _FRESHER_TITLE_RE.search(title):
+            return "fresher"
+        if _TRAINEE_TITLE_RE.search(title):
+            return "intern"
         if _MID_TITLE_RE.search(title):
             return "mid"
+
     if body:
         if _INTERN_BODY_RE.search(body):
             return "intern"
-        if _FRESHER_BODY_RE.search(body):
+        if min_exp == 0 or _FRESHER_BODY_RE.search(body):
+            return "fresher"
+        # BDJobs API uses "NA" in experience when no prior experience is required.
+        if info and _NA_EXP_RE.search(info) and not _NA_SKIP_TITLE_RE.search(title):
             return "fresher"
         if _SENIOR_BODY_RE.search(body):
             return "senior"
@@ -259,13 +358,13 @@ def extract_facets(
 
     return {
         "work_mode": _extract_work_mode(primary, secondary),
-        "seniority": _extract_seniority(t, secondary),
+        "seniority": _extract_seniority(t, secondary, info=inf),
         "salary_text": _extract_salary(combined),
     }
 
 
-def backfill_facets(batch_size: int = 250) -> int:
-    """Deterministically populate facets on open jobs that have all three fields empty."""
+def backfill_facets(batch_size: int = 250, recompute: bool = False) -> int:
+    """Deterministically populate (or recompute) facets on open jobs."""
     updated = 0
     cur_today = today()
     last_id = ""
@@ -273,19 +372,17 @@ def backfill_facets(batch_size: int = 250) -> int:
 
     while True:
         with Session.begin() as db:
-            rows = list(
-                db.scalars(
-                    select(Job)
-                    .where(
-                        Job.deadline >= cur_today,
-                        Job.id > last_id,
+            conds = [Job.deadline >= cur_today, Job.id > last_id]
+            if not recompute:
+                conds.extend(
+                    [
                         or_(Job.work_mode == "", Job.work_mode.is_(None)),
                         or_(Job.seniority == "", Job.seniority.is_(None)),
                         or_(Job.salary_text == "", Job.salary_text.is_(None)),
-                    )
-                    .order_by(Job.id)
-                    .limit(chunk)
+                    ]
                 )
+            rows = list(
+                db.scalars(select(Job).where(*conds).order_by(Job.id).limit(chunk))
             )
             if not rows:
                 break
@@ -298,13 +395,17 @@ def backfill_facets(batch_size: int = 250) -> int:
                     raw_text=job.raw_excerpt or "",
                 )
                 changed = False
-                if extracted["work_mode"]:
+                if extracted["work_mode"] and job.work_mode != extracted["work_mode"]:
                     job.work_mode = extracted["work_mode"]
                     changed = True
-                if extracted["seniority"]:
+                if recompute:
+                    if (job.seniority or "") != extracted["seniority"]:
+                        job.seniority = extracted["seniority"]
+                        changed = True
+                elif extracted["seniority"]:
                     job.seniority = extracted["seniority"]
                     changed = True
-                if extracted["salary_text"]:
+                if extracted["salary_text"] and job.salary_text != extracted["salary_text"]:
                     job.salary_text = extracted["salary_text"]
                     changed = True
                 if changed:

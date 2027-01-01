@@ -224,7 +224,7 @@ def save_rows(db, rows):
                     setattr(j, k, v)
             for fk in ("work_mode", "seniority", "salary_text"):
                 val = (data.get(fk) or extracted_facets.get(fk) or "").strip()
-                if not getattr(j, fk, "") and val:
+                if val:
                     setattr(j, fk, val)
             cur_ts = now()
             if (

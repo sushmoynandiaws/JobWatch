@@ -268,6 +268,92 @@ def test_facets_bilingual_extraction_and_backfill():
         assert "50,000" in j1.salary_text
         assert j2.work_mode == ""
 
+    # Explicit required experience must override Junior/Trainee titles (no false fresher)
+    assert m.facets.extract_facets(
+        "Junior Graphics Designer (Executive)",
+        info="Mandatory · 2 to 5 years",
+    )["seniority"] == "mid"
+    assert m.facets.extract_facets(
+        "Junior Executive / Executive - Legal Affairs",
+        info="Bachelor of Law (LLB) · 1 to 3 years",
+    )["seniority"] == "mid"
+    assert m.facets.extract_facets(
+        "Jr. Executive - Field Sales",
+        info="Age at least 20 years. 1–3 years of field sales experience",
+    )["seniority"] == "mid"
+
+    # Non-tech "Support Staff" is not Silicon Valley "Staff Engineer"; BDJobs NA = fresher
+    assert m.facets.extract_facets(
+        "Office Support Staff (OSS)",
+        info="Minimum 8th grade pass · NA",
+    )["seniority"] == "fresher"
+    assert m.facets.extract_facets(
+        "Medical Promotion Officer",
+        info="Graduate in any discipline · NA",
+    )["seniority"] == "fresher"
+    assert m.facets.extract_facets(
+        "Mathematics Professors (Part-Time)",
+        info="NA",
+    )["seniority"] == "senior"
+    assert m.facets.extract_facets(
+        "Jr. Executive - HR & Admin",
+        info="0 to 1 years",
+    )["seniority"] == "fresher"
+    assert m.facets.extract_facets(
+        "Ongoing All Bank Job Circular 2027",
+        info="Home About BCS Bank Admission Internship Circular Result",
+    )["seniority"] == ""
+    assert m.facets.extract_facets(
+        "Software Engineer",
+        info="Tk. 15000 - 30000 (Monthly)",
+    )["salary_text"] == "Tk 15000–30000/mo"
+
+    # recompute=True fixes previously mistagged fresher rows
+    seed_job(
+        "bf-mistag-1",
+        "Junior Marketing Executive",
+        info="2 to 4 years",
+        seniority="fresher",
+    )
+    assert m.facets.backfill_facets(recompute=True) >= 1
+    with m.db.Session() as db:
+        assert db.get(m.db.Job, "bf-mistag-1").seniority == "mid"
+
+    # BDJobs official API maps WorkPlace, JobType, Salary, and NA experience cleanly
+    class _FakeResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "data": [
+                    {
+                        "Jobid": "999001",
+                        "jobTitle": "Software Intern",
+                        "companyName": "Dhaka Tech Ltd",
+                        "deadlineDB": future_day(10),
+                        "location": "Dhaka",
+                        "experience": "NA",
+                        "WorkPlace": "Office,Home",
+                        "JobType": "Intern",
+                        "Salary": "Tk. 15000 - 25000 (Monthly)",
+                    }
+                ]
+            }
+
+    class _FakeClient:
+        def get(self, *args, **kwargs):
+            return _FakeResp()
+
+    from app import sources as _sources
+
+    bd_rows = list(_sources.bdjobs_official(_FakeClient(), _sources.BDJOBS_API, pages=1))
+    assert len(bd_rows) == 1
+    assert bd_rows[0]["work_mode"] == "hybrid"
+    assert bd_rows[0]["seniority"] == "intern"
+    assert "No experience required" in bd_rows[0]["info"]
+    assert m.facets.extract_facets(bd_rows[0]["title"], info=bd_rows[0]["info"])["salary_text"] == "Tk 15000–25000/mo"
+
 
 def test_dedup_and_save_rows_tag_facets_and_track_repost_count():
     m = _mods()

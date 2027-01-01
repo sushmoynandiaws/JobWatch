@@ -73,7 +73,19 @@ def date_from_bn(value):
 
 
 def record(
-    source, sector, url, title, org, day, location="", info="", grade=None, closes=None
+    source,
+    sector,
+    url,
+    title,
+    org,
+    day,
+    location="",
+    info="",
+    grade=None,
+    closes=None,
+    work_mode="",
+    seniority="",
+    salary_text="",
 ):
     # ActionAid issues a new opaque detail URL on each refresh.
     identity = (
@@ -82,7 +94,7 @@ def record(
         else url.split("?")[0]
     )
     key = "|".join([normalize(org), normalize(title), identity])
-    return {
+    row = {
         "id": hashlib.sha256(key.encode()).hexdigest()[:24],
         "source": source,
         "sector": sector,
@@ -95,6 +107,13 @@ def record(
         "grade": grade,
         "closes": closes,
     }
+    if work_mode:
+        row["work_mode"] = work_mode
+    if seniority:
+        row["seniority"] = seniority
+    if salary_text:
+        row["salary_text"] = salary_text
+    return row
 
 
 def page(client, url):
@@ -501,9 +520,33 @@ def bdjobs_official(
             if len(title) < 3 or not org or not day or day < cur_today:
                 continue
             loc = " ".join(str(it.get("location") or "Bangladesh").split()).strip()
+            exp_raw = _plain_snippet(str(it.get("experience") or ""), 60)
+            exp_label = (
+                "No experience required"
+                if exp_raw.strip().upper() == "NA"
+                else exp_raw
+            )
+            wp_tokens = {
+                p.strip().lower()
+                for p in str(it.get("WorkPlace") or "").split(",")
+                if p.strip()
+            }
+            if "home" in wp_tokens and "office" in wp_tokens:
+                work_mode = "hybrid"
+            elif "home" in wp_tokens:
+                work_mode = "remote"
+            elif "office" in wp_tokens:
+                work_mode = "onsite"
+            else:
+                work_mode = ""
+            job_type = str(it.get("JobType") or "").lower()
+            seniority = "intern" if "intern" in job_type else ""
+            raw_sal = " ".join(str(it.get("Salary") or "").split()).strip()
+            sal_snippet = "" if raw_sal in ("", "--", "-") else raw_sal[:60]
             bits = [
                 _plain_snippet(str(it.get("eduRec") or ""), 210),
-                _plain_snippet(str(it.get("experience") or ""), 60),
+                exp_label,
+                sal_snippet,
                 _plain_snippet(str(it.get("jobContext") or ""), 80),
             ]
             info = " · ".join(b for b in bits if b)
@@ -517,11 +560,18 @@ def bdjobs_official(
                 day,
                 location=loc or "Bangladesh",
                 info=info,
+                work_mode=work_mode,
+                seniority=seniority,
             )
 
 
 _TEXTILE_KEYWORDS = ("textile", "garments", "merchandiser", "apparel")
 _BDJOBS_SECTOR_KEYWORDS = (
+    "fresher",
+    "intern",
+    "trainee",
+    "hybrid",
+    "remote",
     "software",
     "bank",
     "accounts",

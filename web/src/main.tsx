@@ -1206,6 +1206,35 @@ function App() {
       j.source || "",
     );
   };
+  const matchesRegionAndSector = (j: Job) => {
+    if (sector !== "all" && j.sector !== sector) return false;
+    const isGlobal = isGlobalRemoteJob(j);
+    if (region === "bd" && isGlobal) return false;
+    if (region === "global" && !isGlobal) return false;
+    return true;
+  };
+  const hasFacetFilter =
+    category !== "all" || !!workMode || !!seniority || freshOnly || hideStale;
+  const scopedExploreJobs =
+    current === "explore"
+      ? openJobs.filter(
+          (j) =>
+            matchesRegionAndSector(j) &&
+            (category === "all" || (j.categories || []).includes(category)),
+        )
+      : [];
+  const facetCounts = {
+    fresher: scopedExploreJobs.filter(
+      (j) => j.seniority === "fresher" || j.seniority === "intern",
+    ).length,
+    remote: scopedExploreJobs.filter((j) => j.work_mode === "remote").length,
+    hybrid: scopedExploreJobs.filter((j) => j.work_mode === "hybrid").length,
+    fresh: scopedExploreJobs.filter(
+      (j) => j.liveness === "fresh" || j.first_seen >= nowSec - 86400,
+    ).length,
+    stale: scopedExploreJobs.filter((j) => j.liveness === "stale").length,
+  };
+  const fmtCount = (n: number) => (bn ? toBnDigits(n) : String(n));
   const matchesFacets = (j: Job) => {
     if (current !== "explore") return true;
     const isGlobal = isGlobalRemoteJob(j);
@@ -1568,19 +1597,38 @@ function App() {
                   >
                     <button
                       type="button"
-                      className={"facetpill" + (region === "bd" && category === "all" && !workMode && !seniority && !freshOnly && !hideStale ? " on" : "")}
-                      aria-pressed={region === "bd" && category === "all"}
+                      className={"facetpill" + (region === "bd" ? " on" : "")}
+                      aria-pressed={region === "bd"}
                       onClick={() => {
                         setRegion("bd");
-                        setCategory("all");
-                        setWorkMode("");
-                        setSeniority("");
-                        setFreshOnly(false);
-                        setHideStale(false);
                         paginate(1);
                       }}
                     >
                       {t("বাংলাদেশ", "Bangladesh")}
+                    </button>
+                    <button
+                      type="button"
+                      className={
+                        "facetpill" + (region === "global" ? " on" : "")
+                      }
+                      aria-pressed={region === "global"}
+                      onClick={() => {
+                        setRegion(region === "global" ? "bd" : "global");
+                        paginate(1);
+                      }}
+                    >
+                      {t("গ্লোবাল রিমোট", "Global Remote")}
+                    </button>
+                    <button
+                      type="button"
+                      className={"facetpill" + (region === "all" ? " on" : "")}
+                      aria-pressed={region === "all"}
+                      onClick={() => {
+                        setRegion("all");
+                        paginate(1);
+                      }}
+                    >
+                      {t("সব দেশ", "All regions")}
                     </button>
                     <select
                       className={
@@ -1599,18 +1647,13 @@ function App() {
                       {s.subjects.map((g) => {
                         const cnt = openJobs.filter(
                           (j) =>
-                            (region === "all" ||
-                              (region === "bd"
-                                ? !isGlobalRemoteJob(j)
-                                : isGlobalRemoteJob(j))) &&
-                            (sector === "all" || j.sector === sector) &&
+                            matchesRegionAndSector(j) &&
                             (j.categories || []).includes(g),
                         ).length;
                         if (!cnt && category !== g) return null;
                         return (
                           <option key={g} value={g}>
-                            {subjectLabel(g, t)} (
-                            {bn ? toBnDigits(cnt) : cnt})
+                            {subjectLabel(g, t)} ({fmtCount(cnt)})
                           </option>
                         );
                       })}
@@ -1628,68 +1671,12 @@ function App() {
                             ? "all"
                             : "Textile / RMG";
                         setCategory(next);
-                        if (next !== "all") setRegion("bd");
+                        if (next !== "all" && region === "global")
+                          setRegion("bd");
                         paginate(1);
                       }}
                     >
                       {t("টেক্সটাইল / RMG", "Textile / RMG")}
-                    </button>
-                    <button
-                      type="button"
-                      className={"facetpill" + (region === "global" ? " on" : "")}
-                      aria-pressed={region === "global"}
-                      onClick={() => {
-                        setCategory("all");
-                        setRegion(region === "global" ? "bd" : "global");
-                        paginate(1);
-                      }}
-                    >
-                      {t("গ্লোবাল রিমোট", "Global Remote")}
-                    </button>
-                    <button
-                      type="button"
-                      className={"facetpill" + (region === "all" && category === "all" && !workMode && !seniority && !freshOnly && !hideStale ? " on" : "")}
-                      aria-pressed={region === "all"}
-                      onClick={() => {
-                        setRegion("all");
-                        setCategory("all");
-                        setWorkMode("");
-                        setSeniority("");
-                        setFreshOnly(false);
-                        setHideStale(false);
-                        paginate(1);
-                      }}
-                    >
-                      {t("সব দেশ", "All regions")}
-                    </button>
-                    <button
-                      type="button"
-                      className={
-                        "facetpill" + (workMode === "remote" ? " on" : "")
-                      }
-                      aria-pressed={workMode === "remote"}
-                      onClick={() => {
-                        const next = workMode === "remote" ? "" : "remote";
-                        setWorkMode(next);
-                        if (next === "remote" && region === "bd")
-                          setRegion("all");
-                        paginate(1);
-                      }}
-                    >
-                      {t("রিমোট", "Remote")}
-                    </button>
-                    <button
-                      type="button"
-                      className={
-                        "facetpill" + (workMode === "hybrid" ? " on" : "")
-                      }
-                      aria-pressed={workMode === "hybrid"}
-                      onClick={() => {
-                        setWorkMode(workMode === "hybrid" ? "" : "hybrid");
-                        paginate(1);
-                      }}
-                    >
-                      {t("হাইব্রিড", "Hybrid")}
                     </button>
                     <button
                       type="button"
@@ -1707,7 +1694,41 @@ function App() {
                         paginate(1);
                       }}
                     >
-                      {t("ফ্রেশার / ইন্টার্ন", "Fresher / Intern")}
+                      {t("ফ্রেশার / ইন্টার্ন", "Fresher / Intern")} (
+                      {fmtCount(facetCounts.fresher)})
+                    </button>
+                    <button
+                      type="button"
+                      className={
+                        "facetpill" + (workMode === "remote" ? " on" : "")
+                      }
+                      aria-pressed={workMode === "remote"}
+                      onClick={() => {
+                        const next = workMode === "remote" ? "" : "remote";
+                        setWorkMode(next);
+                        if (
+                          next === "remote" &&
+                          region === "bd" &&
+                          facetCounts.remote === 0
+                        )
+                          setRegion("all");
+                        paginate(1);
+                      }}
+                    >
+                      {t("রিমোট", "Remote")} ({fmtCount(facetCounts.remote)})
+                    </button>
+                    <button
+                      type="button"
+                      className={
+                        "facetpill" + (workMode === "hybrid" ? " on" : "")
+                      }
+                      aria-pressed={workMode === "hybrid"}
+                      onClick={() => {
+                        setWorkMode(workMode === "hybrid" ? "" : "hybrid");
+                        paginate(1);
+                      }}
+                    >
+                      {t("হাইব্রিড", "Hybrid")} ({fmtCount(facetCounts.hybrid)})
                     </button>
                     <button
                       type="button"
@@ -1718,19 +1739,38 @@ function App() {
                         paginate(1);
                       }}
                     >
-                      {t("গত ২৪ ঘণ্টা", "Last 24h")}
+                      {t("গত ২৪ ঘণ্টা", "Last 24h")} (
+                      {fmtCount(facetCounts.fresh)})
                     </button>
-                    <button
-                      type="button"
-                      className={"facetpill" + (hideStale ? " on" : "")}
-                      aria-pressed={hideStale}
-                      onClick={() => {
-                        setHideStale(!hideStale);
-                        paginate(1);
-                      }}
-                    >
-                      {t("ঘোস্ট লুকান", "Hide stale")}
-                    </button>
+                    {facetCounts.stale > 0 && (
+                      <button
+                        type="button"
+                        className={"facetpill" + (hideStale ? " on" : "")}
+                        aria-pressed={hideStale}
+                        onClick={() => {
+                          setHideStale(!hideStale);
+                          paginate(1);
+                        }}
+                      >
+                        {t("ঘোস্ট লুকান", "Hide stale")}
+                      </button>
+                    )}
+                    {hasFacetFilter && (
+                      <button
+                        type="button"
+                        className="facetpill clear"
+                        onClick={() => {
+                          setCategory("all");
+                          setWorkMode("");
+                          setSeniority("");
+                          setFreshOnly(false);
+                          setHideStale(false);
+                          paginate(1);
+                        }}
+                      >
+                        {t("ফিল্টার মুছুন", "Clear")}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1839,7 +1879,7 @@ function App() {
                 </>
               ) : (
                 <>
-                  {current === "explore" && !q.trim() && (
+                  {current === "explore" && !q.trim() && !hasFacetFilter && (
                     <JustAddedFeed
                       entries={(() => {
                         const seen = new Set<string>();

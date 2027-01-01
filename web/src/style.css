@@ -1594,17 +1594,17 @@ dialog::backdrop {
 }
 .facetbar {
   margin: 14px auto 0;
-  max-width: 820px;
+  max-width: 920px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 7px;
-  overflow-x: auto;
-  scrollbar-width: none;
   padding: 6px 4px;
 }
-.facetbar::-webkit-scrollbar {
-  display: none;
+.facetpill.clear {
+  border-style: dashed;
+  color: var(--muted);
 }
 .facetpill {
   flex: none;

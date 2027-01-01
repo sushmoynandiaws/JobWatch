@@ -6,7 +6,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from sqlalchemy import select
 
-from . import scam_guard
+from . import facets, scam_guard
 from .db import Job, now
 from .sources import normalize, today
 
@@ -167,6 +167,13 @@ def upsert_canonical_job(db, row: dict) -> tuple[Job | None, bool, bool]:
     """
     from . import worker
 
+    extracted_facets = facets.extract_facets(
+        row.get("title") or "",
+        info=row.get("info") or "",
+        location=row.get("location") or "",
+        raw_text=row.get("raw_excerpt") or "",
+    )
+
     scope = row.get("scope") or "public"
     if scope != "public":
         # Personal jobs are strictly owner-isolated and never participate in public dedup
@@ -175,12 +182,20 @@ def upsert_canonical_job(db, row: dict) -> tuple[Job | None, bool, bool]:
             for k, v in row.items():
                 if hasattr(Job, k):
                     setattr(existing, k, v)
+            for fk in ("work_mode", "seniority", "salary_text"):
+                val = (row.get(fk) or extracted_facets.get(fk) or "").strip()
+                if not getattr(existing, fk, "") and val:
+                    setattr(existing, fk, val)
             existing.last_seen = now()
             db.flush()
             return existing, False, False
         if row["deadline"] < today() or (row.get("closes") and row["closes"] <= now()):
             return None, False, False
-        job = Job(**{k: v for k, v in row.items() if hasattr(Job, k)})
+        clean_personal = {k: v for k, v in row.items() if hasattr(Job, k)}
+        for fk in ("work_mode", "seniority", "salary_text"):
+            if not clean_personal.get(fk):
+                clean_personal[fk] = extracted_facets.get(fk, "")
+        job = Job(**clean_personal)
         db.add(job)
         db.flush()
         return job, True, False
@@ -294,9 +309,23 @@ def upsert_canonical_job(db, row: dict) -> tuple[Job | None, bool, bool]:
             match.info = row["info"]
         if not match.raw_excerpt and row.get("raw_excerpt"):
             match.raw_excerpt = row["raw_excerpt"]
+        for fk in ("work_mode", "seniority", "salary_text"):
+            val = (row.get(fk) or extracted_facets.get(fk) or "").strip()
+            if not getattr(match, fk, "") and val:
+                setattr(match, fk, val)
         merged_flags = list(dict.fromkeys([*(match.scam_flags or []), *incoming_flags]))
         match.scam_flags = merged_flags
-        match.last_seen = now()
+        cur_ts = now()
+        old_day = old_deadline[0]
+        if (
+            old_day
+            and match.deadline
+            and match.deadline > old_day
+            and match.first_seen
+            and (cur_ts - int(match.first_seen)) > 14 * 86400
+        ):
+            match.repost_count = int(match.repost_count or 0) + 1
+        match.last_seen = cur_ts
         db.flush()
         if old_deadline != (match.deadline, match.closes):
             worker.deadline_changed(db, match, old_deadline)
@@ -311,6 +340,9 @@ def upsert_canonical_job(db, row: dict) -> tuple[Job | None, bool, bool]:
     clean["trust_tier"] = incoming_tier
     clean["also_seen_on"] = list(clean.get("also_seen_on") or [])
     clean["scam_flags"] = incoming_flags
+    for fk in ("work_mode", "seniority", "salary_text"):
+        if not clean.get(fk):
+            clean[fk] = extracted_facets.get(fk, "")
     job = Job(**clean)
     db.add(job)
     db.flush()

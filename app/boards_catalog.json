@@ -1,0 +1,341 @@
+[
+  {
+    "name": "GitLab Careers",
+    "kind": "ats",
+    "url": "https://boards.greenhouse.io/gitlab",
+    "sector": "private",
+    "interval_min": 30,
+    "config": {
+      "provider": "greenhouse",
+      "board_token": "gitlab"
+    }
+  },
+  {
+    "name": "Canonical Careers",
+    "kind": "ats",
+    "url": "https://boards.greenhouse.io/canonical",
+    "sector": "private",
+    "interval_min": 30,
+    "config": {
+      "provider": "greenhouse",
+      "board_token": "canonical"
+    }
+  },
+  {
+    "name": "Cloudflare Careers",
+    "kind": "ats",
+    "url": "https://boards.greenhouse.io/cloudflare",
+    "sector": "private",
+    "interval_min": 45,
+    "config": {
+      "provider": "greenhouse",
+      "board_token": "cloudflare"
+    }
+  },
+  {
+    "name": "Vercel Careers",
+    "kind": "ats",
+    "url": "https://boards.greenhouse.io/vercel",
+    "sector": "private",
+    "interval_min": 30,
+    "config": {
+      "provider": "greenhouse",
+      "board_token": "vercel"
+    }
+  },
+  {
+    "name": "Wise (Greenhouse)",
+    "kind": "ats",
+    "url": "https://boards.greenhouse.io/wise",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "greenhouse",
+      "board_token": "wise"
+    }
+  },
+  {
+    "name": "Wikimedia Foundation",
+    "kind": "ats",
+    "url": "https://boards.greenhouse.io/wikimedia",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "greenhouse",
+      "board_token": "wikimedia"
+    }
+  },
+  {
+    "name": "Sourcegraph Careers",
+    "kind": "ats",
+    "url": "https://boards.greenhouse.io/sourcegraph91",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "greenhouse",
+      "board_token": "sourcegraph91"
+    }
+  },
+  {
+    "name": "Netlify Careers",
+    "kind": "ats",
+    "url": "https://boards.greenhouse.io/netlify",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "greenhouse",
+      "board_token": "netlify"
+    }
+  },
+  {
+    "name": "Grafana Labs Careers",
+    "kind": "ats",
+    "url": "https://boards.greenhouse.io/grafanalabs",
+    "sector": "private",
+    "interval_min": 45,
+    "config": {
+      "provider": "greenhouse",
+      "board_token": "grafanalabs"
+    }
+  },
+  {
+    "name": "Cockroach Labs Careers",
+    "kind": "ats",
+    "url": "https://boards.greenhouse.io/cockroachlabs",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "greenhouse",
+      "board_token": "cockroachlabs"
+    }
+  },
+  {
+    "name": "Mozilla Careers",
+    "kind": "ats",
+    "url": "https://boards.greenhouse.io/mozilla",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "greenhouse",
+      "board_token": "mozilla"
+    }
+  },
+  {
+    "name": "Supabase Careers",
+    "kind": "ats",
+    "url": "https://jobs.ashbyhq.com/supabase",
+    "sector": "private",
+    "interval_min": 30,
+    "config": {
+      "provider": "ashby",
+      "board_token": "supabase"
+    }
+  },
+  {
+    "name": "Linear Careers",
+    "kind": "ats",
+    "url": "https://jobs.ashbyhq.com/linear",
+    "sector": "private",
+    "interval_min": 45,
+    "config": {
+      "provider": "ashby",
+      "board_token": "linear"
+    }
+  },
+  {
+    "name": "PostHog Careers",
+    "kind": "ats",
+    "url": "https://jobs.ashbyhq.com/posthog",
+    "sector": "private",
+    "interval_min": 45,
+    "config": {
+      "provider": "ashby",
+      "board_token": "posthog"
+    }
+  },
+  {
+    "name": "Zapier Careers",
+    "kind": "ats",
+    "url": "https://jobs.ashbyhq.com/zapier",
+    "sector": "private",
+    "interval_min": 45,
+    "config": {
+      "provider": "ashby",
+      "board_token": "zapier"
+    }
+  },
+  {
+    "name": "Neon Careers",
+    "kind": "ats",
+    "url": "https://jobs.ashbyhq.com/neon",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "ashby",
+      "board_token": "neon"
+    }
+  },
+  {
+    "name": "ElevenLabs Careers",
+    "kind": "ats",
+    "url": "https://jobs.ashbyhq.com/elevenlabs",
+    "sector": "private",
+    "interval_min": 45,
+    "config": {
+      "provider": "ashby",
+      "board_token": "elevenlabs"
+    }
+  },
+  {
+    "name": "Kinsta Careers",
+    "kind": "ats",
+    "url": "https://jobs.lever.co/kinsta",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "lever",
+      "board_token": "kinsta"
+    }
+  },
+  {
+    "name": "Delivery Hero (foodpanda)",
+    "kind": "ats",
+    "url": "https://careers.smartrecruiters.com/DeliveryHero",
+    "sector": "private",
+    "interval_min": 45,
+    "config": {
+      "provider": "smartrecruiters",
+      "board_token": "DeliveryHero"
+    }
+  },
+  {
+    "name": "SGS Careers",
+    "kind": "ats",
+    "url": "https://careers.smartrecruiters.com/SGS",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "smartrecruiters",
+      "board_token": "SGS"
+    }
+  },
+  {
+    "name": "Avery Dennison Careers",
+    "kind": "ats",
+    "url": "https://careers.smartrecruiters.com/AveryDennison",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "smartrecruiters",
+      "board_token": "AveryDennison"
+    }
+  },
+  {
+    "name": "Unilever Careers",
+    "kind": "ats",
+    "url": "https://unilever.wd3.myworkdayjobs.com/Unilever_Experienced_Professionals",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "workday",
+      "board_token": "unilever|wd3|Unilever_Experienced_Professionals"
+    }
+  },
+  {
+    "name": "Salesforce Careers",
+    "kind": "ats",
+    "url": "https://salesforce.wd12.myworkdayjobs.com/External_Career_Site",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "workday",
+      "board_token": "salesforce|wd12|External_Career_Site"
+    }
+  },
+  {
+    "name": "FHI 360 Careers",
+    "kind": "ats",
+    "url": "https://fhi.wd1.myworkdayjobs.com/FHI_360_External_Career_Portal",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "workday",
+      "board_token": "fhi|wd1|FHI_360_External_Career_Portal"
+    }
+  },
+  {
+    "name": "beehiiv Careers",
+    "kind": "ats",
+    "url": "https://beehiiv.bamboohr.com/careers",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "bamboohr",
+      "board_token": "beehiiv"
+    }
+  },
+  {
+    "name": "MailerLite Careers",
+    "kind": "ats",
+    "url": "https://mailerlite.recruitee.com",
+    "sector": "private",
+    "interval_min": 45,
+    "config": {
+      "provider": "recruitee",
+      "board_token": "mailerlite"
+    }
+  },
+  {
+    "name": "TELUS Digital (Breezy)",
+    "kind": "ats",
+    "url": "https://telus.breezy.hr",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "breezy",
+      "board_token": "telus"
+    }
+  },
+  {
+    "name": "Remotive Worldwide Remote",
+    "kind": "ats",
+    "url": "https://remotive.com/remote-jobs",
+    "sector": "private",
+    "interval_min": 20,
+    "config": {
+      "provider": "json_feed",
+      "board_token": "remotive"
+    }
+  },
+  {
+    "name": "Jobicy Worldwide Remote",
+    "kind": "ats",
+    "url": "https://jobicy.com/jobs-remote",
+    "sector": "private",
+    "interval_min": 20,
+    "config": {
+      "provider": "json_feed",
+      "board_token": "jobicy"
+    }
+  },
+  {
+    "name": "We Work Remotely RSS",
+    "kind": "rss",
+    "url": "https://weworkremotely.com/remote-jobs.rss",
+    "sector": "private",
+    "interval_min": 30,
+    "config": {
+      "org": "We Work Remotely"
+    }
+  },
+  {
+    "name": "BITAC Teletalk Portal",
+    "kind": "html_jsonld",
+    "url": "https://bitac.teletalk.com.bd/",
+    "sector": "govt",
+    "interval_min": 60,
+    "config": {
+      "org": "BITAC"
+    }
+  }
+]

@@ -1592,3 +1592,114 @@ dialog::backdrop {
 .qalist.gap {
   color: #90520b;
 }
+.facetbar {
+  margin: 14px auto 0;
+  max-width: 820px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 6px 4px;
+}
+.facetbar::-webkit-scrollbar {
+  display: none;
+}
+.facetpill {
+  flex: none;
+  font-size: 12px;
+  font-weight: 540;
+  padding: 6px 12px;
+  border-radius: 23px;
+  border: 1px solid #d8e3dc;
+  background: var(--surface);
+  color: var(--secondary);
+}
+.facetpill:hover {
+  border-color: #b7dccb;
+  background: #f4f9f6;
+  color: var(--green);
+}
+.facetpill.on {
+  background: var(--wash);
+  border-color: var(--green);
+  color: var(--green);
+  font-weight: 620;
+  box-shadow: 0 1px 3px #0a6e5018;
+}
+@media (max-width: 720px) {
+  .facetbar {
+    justify-content: flex-start;
+  }
+}
+.tag.fresh {
+  background: var(--wash);
+  color: var(--green);
+  border: 1px solid #c4dfd3;
+}
+.tag.stale {
+  background: #fff6e8;
+  color: #90520b;
+  border: 1px solid #ebd0a7;
+}
+.tag.salary {
+  background: #f4f7f5;
+  color: #004556;
+  border: 1px solid #d5e5dc;
+}
+.mcpbox .mcpbody {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mcpbox .mcplinks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mcpbox .mcplink {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 6px 11px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.mcpbox .mcplink a,
+.mcpbox .mcplink span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mcpbox .mcplink a svg {
+  width: 13px;
+  height: 13px;
+}
+.mcpbox .mcplink .icon {
+  width: 30px;
+  height: 30px;
+}
+.mcpbox .mcplink .icon svg {
+  width: 14px;
+  height: 14px;
+}
+.mcpbox .mcpcode {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid #cbe2d6;
+  border-radius: 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow-x: auto;
+  color: var(--ink);
+}

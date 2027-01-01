@@ -3,16 +3,17 @@
 import hashlib
 import logging
 import os
+import re
 import threading
 from collections import OrderedDict
 from urllib.parse import urlsplit
 
 import httpx
 import numpy as np
-from sqlalchemy import delete, or_, select, text
+from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 
-from . import career_ai, matching, messaging, net_guard
+from . import career_ai, liveness, matching, messaging, net_guard
 from .db import (
     AgentWatch,
     Job,
@@ -21,10 +22,11 @@ from .db import (
     Session,
     User,
     UserVector,
+    engine,
     has_pgvector,
     now,
 )
-from .sources import today
+from .sources import normalize, today
 
 log = logging.getLogger("jobwatch.vector_rag")
 
@@ -638,6 +640,8 @@ def search_jobs_semantic(
                     "FROM job_vectors jv "
                     "JOIN jobs j ON j.id = jv.job_id "
                     "WHERE j.scope = 'public' "
+                    "AND j.owner_id IS NULL "
+                    "AND j.liveness != 'dead' "
                     "AND j.deadline >= :today "
                     "AND (j.closes IS NULL OR j.closes > :now_ts) "
                     "AND (:sector = 'all' OR j.sector = :sector) "
@@ -673,6 +677,8 @@ def search_jobs_semantic(
             .join(Job, Job.id == JobVector.job_id)
             .where(
                 Job.scope == "public",
+                Job.owner_id.is_(None),
+                Job.liveness != "dead",
                 Job.deadline >= cur_today,
                 or_(Job.closes.is_(None), Job.closes > cur_ts),
             )
@@ -711,3 +717,352 @@ def search_jobs_semantic(
             }
         )
     return {"enabled": True, "backend": backend, "hits": hits}
+
+
+_POSTED_DELTAS = {"1h": 3600, "24h": 86400, "7d": 7 * 86400}
+_LEX_TOKEN_RE = re.compile(r"[a-z0-9\u0980-\u09ff]+")
+
+
+def _escape_like(val: str) -> str:
+    return val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _lexical_score(job: Job, norm_q: str, q_tokens: list[str]) -> float:
+    title_n = normalize(job.title or "")
+    org_n = normalize(job.org or "")
+    loc_n = normalize(job.location or "")
+    info_n = normalize(job.info or "")
+    score = 0.0
+    if norm_q and norm_q in title_n:
+        score += 3.0
+    elif norm_q and (norm_q in org_n or norm_q in loc_n or norm_q in info_n):
+        score += 1.5
+    if q_tokens:
+        token_score = 0.0
+        for tok in q_tokens:
+            if tok in title_n:
+                token_score += 2.0
+            elif tok in org_n or tok in loc_n:
+                token_score += 1.0
+            elif tok in info_n:
+                token_score += 0.5
+        score += token_score / len(q_tokens)
+    return score
+
+
+def _rrf_fuse(
+    lex_ids: list[str],
+    vec_ids: list[str],
+    first_seen_map: dict[str, int],
+    k: float = 60.0,
+) -> list[str]:
+    scores: dict[str, float] = {}
+    for rank, jid in enumerate(lex_ids, start=1):
+        scores[jid] = scores.get(jid, 0.0) + 1.0 / (k + rank)
+    for rank, jid in enumerate(vec_ids, start=1):
+        scores[jid] = scores.get(jid, 0.0) + 1.0 / (k + rank)
+    return [
+        jid
+        for jid, _ in sorted(
+            scores.items(),
+            key=lambda kv: (-kv[1], -int(first_seen_map.get(kv[0], 0)), kv[0]),
+        )
+    ]
+
+
+def hybrid_search_jobs(
+    query: str = "",
+    *,
+    sector: str = "all",
+    work_mode: str = "",
+    seniority: str = "",
+    location: str = "",
+    posted_within: str = "all",
+    hide_stale: bool = False,
+    limit: int = 24,
+    offset: int = 0,
+) -> dict:
+    """Faceted hybrid RRF search (PostgreSQL tsvector+pgvector or SQLite lex+NumPy).
+
+    Never holds a DB connection open during external embedding HTTP calls.
+    Strictly returns public, open, non-dead jobs only.
+    """
+    from .public_api import job_view
+
+    q = " ".join((query or "").split()).strip()[:160]
+    sec = sector if sector in ("govt", "private") else "all"
+    wm = (work_mode or "").strip().lower()
+    if wm not in ("remote", "hybrid", "onsite"):
+        wm = ""
+    sen = (seniority or "").strip().lower()
+    if sen not in ("intern", "fresher", "mid", "senior"):
+        sen = ""
+    loc = " ".join((location or "").split()).strip()[:80]
+    pw = (posted_within or "all").strip().lower()
+    lim = max(1, min(100, int(limit or 24)))
+    off = max(0, int(offset or 0))
+
+    cur_today = today()
+    cur_ts = now()
+    min_first_seen = (
+        cur_ts - _POSTED_DELTAS[pw] if pw in _POSTED_DELTAS else None
+    )
+
+    is_pg = engine.dialect.name == "postgresql"
+    pg_vec = has_pgvector()
+
+    # Empty query: fast newest-first filtered browse
+    if not q:
+        with Session() as rdb:
+            base_conds = [
+                Job.scope == "public",
+                Job.owner_id.is_(None),
+                Job.liveness != "dead",
+                Job.deadline >= cur_today,
+                or_(Job.closes.is_(None), Job.closes > cur_ts),
+            ]
+            if sec != "all":
+                base_conds.append(Job.sector == sec)
+            if wm:
+                base_conds.append(Job.work_mode == wm)
+            if sen:
+                base_conds.append(Job.seniority == sen)
+            if loc:
+                base_conds.append(
+                    Job.location.ilike(f"%{_escape_like(loc)}%", escape="\\")
+                )
+            if min_first_seen is not None:
+                base_conds.append(Job.first_seen >= min_first_seen)
+
+            if hide_stale:
+                all_rows = list(
+                    rdb.scalars(
+                        select(Job)
+                        .where(*base_conds)
+                        .order_by(Job.first_seen.desc(), Job.id)
+                    )
+                )
+                filtered = [
+                    j
+                    for j in all_rows
+                    if liveness.effective_liveness(j, current_ts=cur_ts) != "stale"
+                ]
+                total = len(filtered)
+                page = filtered[off : off + lim]
+            else:
+                total = int(
+                    rdb.scalar(select(func.count(Job.id)).where(*base_conds)) or 0
+                )
+                page = list(
+                    rdb.scalars(
+                        select(Job)
+                        .where(*base_conds)
+                        .order_by(Job.first_seen.desc(), Job.id)
+                        .offset(off)
+                        .limit(lim)
+                    )
+                )
+            views = [job_view(j, current_ts=cur_ts) for j in page]
+        return {
+            "jobs": views,
+            "total": total,
+            "backend": "fts" if is_pg else "lex",
+        }
+
+    # Phase A (NO DB lock open): embed query only when vector search can run
+    use_vec = (not is_pg) or pg_vec
+    q_vec = (
+        _query_embed_cached(q)
+        if (use_vec and len(q) >= 3 and embeddings_url())
+        else None
+    )
+
+    # Phase B (short read tx): PostgreSQL native FTS + pgvector RRF
+    if is_pg:
+        where_parts = [
+            "j.scope = 'public'",
+            "j.owner_id IS NULL",
+            "j.liveness != 'dead'",
+            "j.deadline >= :today",
+            "(j.closes IS NULL OR j.closes > :now_ts)",
+        ]
+        params: dict = {"today": cur_today, "now_ts": cur_ts}
+        if sec != "all":
+            where_parts.append("j.sector = :sector")
+            params["sector"] = sec
+        if wm:
+            where_parts.append("j.work_mode = :work_mode")
+            params["work_mode"] = wm
+        if sen:
+            where_parts.append("j.seniority = :seniority")
+            params["seniority"] = sen
+        if loc:
+            where_parts.append(
+                r"lower(coalesce(j.location, '')) LIKE :loc_pat ESCAPE '\'"
+            )
+            params["loc_pat"] = f"%{_escape_like(loc.lower())}%"
+        if min_first_seen is not None:
+            where_parts.append("j.first_seen >= :min_first_seen")
+            params["min_first_seen"] = min_first_seen
+        where_sql = " AND ".join(where_parts)
+
+        tsv_expr = (
+            "to_tsvector('simple', coalesce(j.title,'') || ' ' || coalesce(j.org,'') || "
+            "' ' || coalesce(j.location,'') || ' ' || coalesce(j.info,''))"
+        )
+        hay_expr = (
+            "(coalesce(j.title,'') || ' ' || coalesce(j.org,'') || "
+            "' ' || coalesce(j.location,'') || ' ' || coalesce(j.info,''))"
+        )
+        with Session() as rdb:
+            lex_rows = rdb.execute(
+                text(
+                    f"SELECT j.id, j.first_seen, "
+                    f"ts_rank_cd({tsv_expr}, websearch_to_tsquery('simple', :q)) AS rnk "
+                    f"FROM jobs j "
+                    f"WHERE {where_sql} "
+                    f"AND ({tsv_expr} @@ websearch_to_tsquery('simple', :q) "
+                    f"     OR {hay_expr} ILIKE :q_like ESCAPE '\\') "
+                    f"ORDER BY rnk DESC, j.first_seen DESC "
+                    f"LIMIT 60"
+                ),
+                {**params, "q": q, "q_like": f"%{_escape_like(q)}%"},
+            ).all()
+            lex_ids = [str(r[0]) for r in lex_rows]
+            first_seen_map = {str(r[0]): int(r[1] or 0) for r in lex_rows}
+
+            vec_ids: list[str] = []
+            if q_vec and pg_vec:
+                vec_rows = rdb.execute(
+                    text(
+                        f"SELECT j.id, j.first_seen, "
+                        f"1 - (jv.embedding <=> CAST(:vec AS vector(768))) AS sim "
+                        f"FROM job_vectors jv "
+                        f"JOIN jobs j ON j.id = jv.job_id "
+                        f"WHERE {where_sql} "
+                        f"AND jv.embedding IS NOT NULL "
+                        f"ORDER BY jv.embedding <=> CAST(:vec AS vector(768)) "
+                        f"LIMIT 60"
+                    ),
+                    {**params, "vec": _pgvec_literal(q_vec)},
+                ).all()
+                for jid, fseen, sim in vec_rows:
+                    if float(sim) >= 0.45:
+                        sjid = str(jid)
+                        vec_ids.append(sjid)
+                        first_seen_map.setdefault(sjid, int(fseen or 0))
+
+            fused_ids = _rrf_fuse(lex_ids, vec_ids, first_seen_map)
+            if not fused_ids:
+                backend = "pgvector+fts" if (q_vec and pg_vec) else "fts"
+                return {"jobs": [], "total": 0, "backend": backend}
+
+            by_id = {
+                j.id: j
+                for j in rdb.scalars(select(Job).where(Job.id.in_(fused_ids)))
+            }
+            ordered = [by_id[jid] for jid in fused_ids if jid in by_id]
+            if hide_stale:
+                ordered = [
+                    j
+                    for j in ordered
+                    if liveness.effective_liveness(j, current_ts=cur_ts) != "stale"
+                ]
+            total = len(ordered)
+            page = ordered[off : off + lim]
+            views = [job_view(j, current_ts=cur_ts) for j in page]
+
+        backend = "pgvector+fts" if (q_vec and pg_vec) else "fts"
+        return {"jobs": views, "total": total, "backend": backend}
+
+    # Phase B (short read tx): SQLite / offline fallback (lexical + NumPy RRF)
+    norm_q = normalize(q)
+    q_tokens = list(dict.fromkeys(_LEX_TOKEN_RE.findall(norm_q)))
+
+    with Session() as rdb:
+        conds = [
+            Job.scope == "public",
+            Job.owner_id.is_(None),
+            Job.liveness != "dead",
+            Job.deadline >= cur_today,
+            or_(Job.closes.is_(None), Job.closes > cur_ts),
+        ]
+        if sec != "all":
+            conds.append(Job.sector == sec)
+        if wm:
+            conds.append(Job.work_mode == wm)
+        if sen:
+            conds.append(Job.seniority == sen)
+        if loc:
+            conds.append(
+                Job.location.ilike(f"%{_escape_like(loc)}%", escape="\\")
+            )
+        if min_first_seen is not None:
+            conds.append(Job.first_seen >= min_first_seen)
+
+        candidates = list(
+            rdb.scalars(
+                select(Job).where(*conds).order_by(Job.first_seen.desc(), Job.id)
+            )
+        )
+        if hide_stale:
+            candidates = [
+                j
+                for j in candidates
+                if liveness.effective_liveness(j, current_ts=cur_ts) != "stale"
+            ]
+
+        cand_by_id = {j.id: j for j in candidates}
+        first_seen_map = {j.id: int(j.first_seen or 0) for j in candidates}
+
+        lex_scored: list[tuple[float, int, str]] = []
+        for job in candidates:
+            sc = _lexical_score(job, norm_q, q_tokens)
+            if sc > 0.0:
+                lex_scored.append((sc, int(job.first_seen or 0), job.id))
+        lex_scored.sort(key=lambda x: (-x[0], -x[1], x[2]))
+        lex_ids = [jid for _sc, _fs, jid in lex_scored[:60]]
+
+        vec_ids = []
+        if q_vec and cand_by_id:
+            q_arr = np.asarray(q_vec, dtype=np.float32)
+            qn = float(np.linalg.norm(q_arr))
+            if qn > 0.0:
+                q_arr = q_arr / qn
+                raw_vecs = list(
+                    rdb.execute(
+                        select(JobVector.job_id, JobVector.vec_json).where(
+                            JobVector.job_id.in_(list(cand_by_id.keys()))
+                        )
+                    )
+                )
+                jids_v: list[str] = []
+                vecs_v: list[list[float]] = []
+                for jid, raw_v in raw_vecs:
+                    if isinstance(raw_v, list) and len(raw_v) == EMBED_DIM:
+                        jids_v.append(str(jid))
+                        vecs_v.append(raw_v)
+                if jids_v:
+                    mat = np.asarray(vecs_v, dtype=np.float32)
+                    norms = np.linalg.norm(mat, axis=1)
+                    valid = np.isfinite(norms) & (norms > 0.0)
+                    if np.any(valid):
+                        mat = mat[valid] / norms[valid, None]
+                        valid_jids = [
+                            jids_v[i] for i in range(len(jids_v)) if valid[i]
+                        ]
+                        sims = mat @ q_arr
+                        order = np.argsort(sims)[::-1]
+                        for idx in order[:60]:
+                            if float(sims[idx]) < 0.45:
+                                break
+                            vec_ids.append(valid_jids[int(idx)])
+
+        fused_ids = _rrf_fuse(lex_ids, vec_ids, first_seen_map)
+        ordered = [cand_by_id[jid] for jid in fused_ids if jid in cand_by_id]
+        total = len(ordered)
+        page = ordered[off : off + lim]
+        views = [job_view(j, current_ts=cur_ts) for j in page]
+
+    backend = "numpy+lex" if q_vec else "lex"
+    return {"jobs": views, "total": total, "backend": backend}

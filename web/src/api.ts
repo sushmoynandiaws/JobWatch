@@ -50,6 +50,10 @@ export type Job = {
     gateway?: string;
   };
   first_seen: number;
+  work_mode?: "" | "remote" | "hybrid" | "onsite";
+  seniority?: "" | "intern" | "fresher" | "mid" | "senior";
+  salary_text?: string;
+  liveness?: "fresh" | "active" | "stale" | "dead";
 };
 export type Profile = {
   subjects: string[];
@@ -299,6 +303,25 @@ export type CoverLetterResult = {
   draft?: string;
   text?: string;
   ai_used?: boolean;
+};
+export type BoardSubmitResponse = {
+  ok: boolean;
+  source: { name: string; kind: string; url: string; count: number };
+  ingested: number;
+  detected: string;
+};
+export type PublicStatsResponse = {
+  data: {
+    open_jobs: number;
+    fresh_24h: number;
+    active_sources: number;
+    by_sector: Record<string, number>;
+    by_work_mode: Record<string, number>;
+    by_seniority: Record<string, number>;
+    vector_jobs: number;
+    vector_backend: string;
+  };
+  meta: { updated_at: number };
 };
 export type User = {
   id: number;
@@ -601,6 +624,18 @@ export function backfillVectors(): Promise<{
   remaining?: number;
 }> {
   return api("admin/vectors/backfill", "POST");
+}
+export function submitCompanyBoard(
+  url: string,
+  name?: string,
+): Promise<BoardSubmitResponse> {
+  const cleanName = name?.trim();
+  return api<BoardSubmitResponse>(
+    "boards/submit",
+    "POST",
+    cleanName ? { url: url.trim(), name: cleanName } : { url: url.trim() },
+    45000,
+  );
 }
 export const datetime = (v: number) =>
   new Intl.DateTimeFormat("en-GB", {

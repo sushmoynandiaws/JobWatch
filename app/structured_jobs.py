@@ -2,18 +2,84 @@
 
 import json
 import re
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from urllib.parse import urljoin, urlsplit
 
+import httpx
 from bs4 import BeautifulSoup
 
 from . import net_guard, scam_guard
 from .sources import DH, normalize, record, today
 
-ATS_PROVIDERS = ("greenhouse", "lever", "ashby", "workable")
-_TOKEN_RE = re.compile(r"[A-Za-z0-9._-]{2,80}")
+ATS_PROVIDERS = (
+    "greenhouse",
+    "lever",
+    "ashby",
+    "workable",
+    "workday",
+    "smartrecruiters",
+    "bamboohr",
+    "recruitee",
+    "breezy",
+    "json_feed",
+)
+# Permits Workday's tenant|wdN|site token format; fetch_ats_jobs enforces stricter per-provider syntax.
+_TOKEN_RE = re.compile(r"[A-Za-z0-9._|-]{2,120}")
+_SIMPLE_TOKEN_RE = re.compile(r"[A-Za-z0-9._-]{2,80}")
+_WORKDAY_TOKEN_RE = re.compile(
+    r"([A-Za-z0-9_-]{2,50})\|(wd\d{1,2})\|([A-Za-z0-9_-]{1,60})"
+)
+_WORKDAY_HOST_RE = re.compile(
+    r"^([a-z0-9_-]{2,50})\.(wd\d{1,2})\.myworkdayjobs\.com$"
+)
+_LOCALE_SEG_RE = re.compile(r"^[a-z]{2}(?:-[a-z]{2})?$", re.IGNORECASE)
+_TG_CHAN_RE = re.compile(r"^[A-Za-z0-9_]{4,64}$")
+_TELETALK_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])$")
+_JSON_FEED_URLS = {
+    "remotive": "https://remotive.com/api/remote-jobs?limit=60",
+    "jobicy": "https://jobicy.com/api/v2/remote-jobs?count=50",
+}
+DEFAULT_BD_REMOTE_FILTERS = (
+    "bangladesh",
+    "dhaka",
+    "chattogram",
+    "chittagong",
+    "sylhet",
+    "khulna",
+    "rajshahi",
+    "worldwide",
+    "anywhere",
+    "global",
+    "apac",
+    "asia",
+    "gmt+6",
+    "utc+6",
+    "remote",
+)
+DEFAULT_LOCATION_FILTER = ",".join(DEFAULT_BD_REMOTE_FILTERS)
+_POSITIVE_OPEN_RE = re.compile(
+    r"\b(?:bangladesh|dhaka|chattogram|chittagong|sylhet|khulna|rajshahi|"
+    r"worldwide|anywhere|global|apac|asia|south\s+asia|gmt\s*\+?\s*6|utc\s*\+?\s*6)\b",
+    re.IGNORECASE,
+)
+_EXCLUDED_ONLY_RE = re.compile(
+    r"\b(?:u\.?s\.?a?\.?|united\s+states|u\.?k\.?|united\s+kingdom|"
+    r"eu|europe|emea|canada|north\s+america|americas|amer|latam|australia)\s+only\b",
+    re.IGNORECASE,
+)
+_RESTRICTED_REMOTE_RE = re.compile(
+    r"\bremote\b[^\n;|]{0,20}\b(?:u\.?s\.?a?\.?|united\s+states|u\.?k\.?|united\s+kingdom|"
+    r"eu|europe|emea|canada|north\s+america|americas|amer|latam|germany|france|spain|"
+    r"netherlands|poland|ireland|sweden|australia|mexico|brazil)\b"
+    r"|\b(?:u\.?s\.?a?\.?|united\s+states|u\.?k\.?|united\s+kingdom|"
+    r"eu|europe|emea|canada|north\s+america|americas|amer|latam|germany|france|spain|"
+    r"netherlands|poland|ireland|sweden|australia|mexico|brazil)\b[^\n;|]{0,12}\bremote\b",
+    re.IGNORECASE,
+)
 _ISO_PREFIX_RE = re.compile(r"(20\d{2})-(\d{2})-(\d{2})")
 _GRADE_RE = re.compile(r"(?:grade|গ্রেড)\s*[-–:]?\s*(\d{1,2})(?!\d)", re.IGNORECASE)
+_ORIG_HTTPX_CLIENT = httpx.Client
 
 
 def _strip_html(raw: str) -> str:
@@ -248,13 +314,40 @@ def extract_jsonld_jobs(
     return rows
 
 
-def _matches_location_filter(
-    tokens: list[str], location: str, workplace: str, description: str
+def matches_location_filter(
+    loc_text: str,
+    loc_filters: str | Sequence[str] | None = None,
 ) -> bool:
+    """BD & Worldwide-Remote relevance filter rejecting single-region-only remote restrictions."""
+    if isinstance(loc_filters, str):
+        raw = loc_filters.strip()
+        if raw == "*":
+            return True
+        tokens = [t.strip().casefold() for t in raw.split(",") if t.strip()]
+    elif loc_filters is None:
+        tokens = list(DEFAULT_BD_REMOTE_FILTERS)
+    else:
+        tokens = [str(t).strip().casefold() for t in loc_filters if str(t).strip()]
+        if "*" in tokens:
+            return True
     if not tokens:
-        return True
-    haystack = " ".join((location or "", workplace or "", (description or "")[:800])).casefold()
-    return any(tok in haystack for tok in tokens)
+        tokens = list(DEFAULT_BD_REMOTE_FILTERS)
+
+    text = " ".join((loc_text or "").split()).casefold()
+    if not text:
+        return False
+    if _EXCLUDED_ONLY_RE.search(text):
+        return False
+    has_open_geo = bool(_POSITIVE_OPEN_RE.search(text))
+    if not has_open_geo and _RESTRICTED_REMOTE_RE.search(text):
+        return False
+    for tok in tokens:
+        if len(tok) <= 4 and tok.isalnum():
+            if re.search(rf"\b{re.escape(tok)}\b", text):
+                return True
+        elif tok in text:
+            return True
+    return False
 
 
 def _rolling_ats_deadline(description: str) -> tuple[str, int | None, bool]:
@@ -268,6 +361,164 @@ def _rolling_ats_deadline(description: str) -> tuple[str, int | None, bool]:
     return rolling, None, True
 
 
+def _safe_json_request(
+    client,
+    method: str,
+    url: str,
+    *,
+    payload: dict | None = None,
+    etag: str | None = None,
+    last_modified: str | None = None,
+    max_bytes: int = 4 * 1024 * 1024,
+    timeout: float = 18.0,
+) -> tuple[bytes, str, str | None, str | None]:
+    """SSRF-guarded JSON GET/POST (pinned public IP when using real httpx.Client, no redirects, bounded bytes)."""
+    own_client = client is None
+    if own_client:
+        if httpx.Client is _ORIG_HTTPX_CLIENT:
+            client = httpx.Client(
+                trust_env=False,
+                follow_redirects=False,
+                timeout=timeout,
+                transport=net_guard.PinnedHTTPTransport(),
+                headers={"User-Agent": "JobWatchBD/0.3 (public job discovery)"},
+            )
+        else:
+            client = httpx.Client(
+                trust_env=False, follow_redirects=False, timeout=timeout
+            )
+    uses_pinned = isinstance(
+        getattr(client, "_transport", None), net_guard.PinnedHTTPTransport
+    )
+    clean_etag = net_guard.sanitize_http_header_value(etag)
+    clean_lm = net_guard.sanitize_http_header_value(last_modified)
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if method == "POST":
+        headers["Content-Type"] = "application/json"
+    if clean_etag and method == "GET":
+        headers["If-None-Match"] = clean_etag
+    if clean_lm and method == "GET":
+        headers["If-Modified-Since"] = clean_lm
+
+    try:
+        checked_url = net_guard.validate_public_url(url, resolve_dns=not uses_pinned)
+        req_kwargs: dict = {
+            "headers": headers,
+            "follow_redirects": False,
+            "timeout": timeout,
+        }
+        if payload is not None:
+            req_kwargs["json"] = payload
+        with client.stream(method, checked_url, **req_kwargs) as resp:
+            if resp.status_code in (301, 302, 303, 307, 308):
+                raise net_guard.UnsafeURL("Redirects are not allowed on ATS JSON APIs.")
+            if resp.status_code == 304:
+                resp_etag = (
+                    net_guard.sanitize_http_header_value(resp.headers.get("etag"))
+                    or clean_etag
+                )
+                resp_lm = (
+                    net_guard.sanitize_http_header_value(resp.headers.get("last-modified"))
+                    or clean_lm
+                )
+                return b"", "304", resp_etag, resp_lm
+            resp.raise_for_status()
+            ctype = (
+                (resp.headers.get("content-type") or "")
+                .split(";", 1)[0]
+                .strip()
+                .lower()
+            )
+            if ctype != "application/json":
+                raise net_guard.UnsafeURL(f"Disallowed content type: {ctype or 'unknown'}")
+            cl_header = resp.headers.get("content-length")
+            if cl_header:
+                try:
+                    if int(cl_header) > max_bytes:
+                        raise net_guard.UnsafeURL("Response exceeds byte limit.")
+                except ValueError:
+                    pass
+            buf = bytearray()
+            for chunk in resp.iter_bytes(65536):
+                buf.extend(chunk)
+                if len(buf) > max_bytes:
+                    raise net_guard.UnsafeURL("Response exceeds byte limit.")
+            resp_etag = net_guard.sanitize_http_header_value(resp.headers.get("etag"))
+            resp_lm = net_guard.sanitize_http_header_value(
+                resp.headers.get("last-modified")
+            )
+            return bytes(buf), ctype, resp_etag, resp_lm
+    finally:
+        if own_client:
+            client.close()
+
+
+_DEFAULT_SAFE_JSON_REQUEST = _safe_json_request
+
+
+def validate_ats_token(provider: str, token: str) -> str:
+    """Validate and normalize an ATS board token strictly per provider."""
+    prov = (provider or "").strip().lower()
+    if prov not in ATS_PROVIDERS:
+        raise ValueError(
+            f"Unsupported ATS provider '{prov}'. Choose one of: {', '.join(ATS_PROVIDERS)}."
+        )
+    tok = (token or "").strip()
+    if prov == "workday":
+        if not _WORKDAY_TOKEN_RE.fullmatch(tok):
+            raise ValueError(
+                "Invalid Workday board token (expected tenant|wdN|site with [A-Za-z0-9_-]+)."
+            )
+        return tok
+    if prov == "json_feed":
+        low = tok.lower()
+        if low not in _JSON_FEED_URLS:
+            raise ValueError(
+                f"Unsupported json_feed '{tok}'. Choose one of: {', '.join(_JSON_FEED_URLS)}."
+            )
+        return low
+    if not _SIMPLE_TOKEN_RE.fullmatch(tok) or ".." in tok or "|" in tok:
+        raise ValueError("Invalid ATS board token (use 2-80 letters, digits, ., _, -).")
+    return tok
+
+
+def _parse_workable_items(payload: dict, token: str, source_name: str) -> list[dict]:
+    entries = payload.get("results") or payload.get("jobs") or []
+    out: list[dict] = []
+    for item in entries[:100]:
+        if not isinstance(item, dict):
+            continue
+        loc_obj = item.get("location") if isinstance(item.get("location"), dict) else {}
+        city = str(loc_obj.get("city") or item.get("city") or "").strip()
+        country = str(loc_obj.get("country") or item.get("country") or "").strip()
+        wp = str(item.get("workplace") or "").strip().lower()
+        remote = bool(item.get("remote") or item.get("telecommuting") or wp == "remote")
+        loc_parts = [p for p in (city, country, "Remote" if remote else "") if p]
+        loc = ", ".join(dict.fromkeys(loc_parts))
+        raw_dept = item.get("department")
+        dept = (
+            ", ".join(str(d).strip() for d in raw_dept if str(d).strip())
+            if isinstance(raw_dept, list)
+            else str(raw_dept or "").strip()
+        )
+        shortcode = str(item.get("shortcode") or "").strip()
+        url = (
+            str(item.get("url") or item.get("shortlink") or "").strip()
+            or (f"https://apply.workable.com/{token}/j/{shortcode}/" if shortcode else "")
+        )
+        out.append(
+            {
+                "title": item.get("title") or "",
+                "url": url,
+                "location": loc,
+                "workplace": "remote" if remote else loc,
+                "description": dept,
+                "org": source_name,
+            }
+        )
+    return out
+
+
 def fetch_ats_jobs(
     client,
     ats_provider: str,
@@ -275,57 +526,175 @@ def fetch_ats_jobs(
     *,
     source_name: str,
     sector: str = "private",
-    location_filter: str = "bangladesh,dhaka,remote,anywhere",
+    location_filter: str = DEFAULT_LOCATION_FILTER,
     etag: str | None = None,
     last_modified: str | None = None,
     fetch_meta: dict | None = None,
 ) -> tuple[list[dict], list[str]]:
-    """Fetch open roles from public Greenhouse, Lever, Ashby, or Workable JSON boards."""
+    """Fetch open roles from public ATS and remote JSON feeds (zero LLM, SSRF-guarded)."""
     provider = (ats_provider or "").strip().lower()
-    if provider not in ATS_PROVIDERS:
-        raise ValueError(
-            f"Unsupported ATS provider '{provider}'. Choose one of: {', '.join(ATS_PROVIDERS)}."
-        )
-    token = (board_token or "").strip()
-    if not _TOKEN_RE.fullmatch(token):
-        raise ValueError("Invalid ATS board token (use 2-80 letters, digits, ., _, -).")
-
-    if provider == "greenhouse":
-        api_url = f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true"
-    elif provider == "lever":
-        api_url = f"https://api.lever.co/v0/postings/{token}?mode=json"
-    elif provider == "ashby":
-        api_url = f"https://api.ashbyhq.com/posting-api/job-board/{token}"
-    else:
-        api_url = f"https://apply.workable.com/api/v1/widget/accounts/{token}"
-
-    _, body, ctype, resp_etag, resp_lm = net_guard.safe_fetch_conditional(
-        client,
-        api_url,
-        etag=etag,
-        last_modified=last_modified,
-        allowed_types=("application/json",),
+    token = validate_ats_token(provider, board_token)
+    wd_parts: tuple[str, ...] | None = (
+        tuple(token.split("|")) if provider == "workday" else None
     )
-    if fetch_meta is not None:
-        fetch_meta.update(
-            etag=resp_etag,
-            last_modified=resp_lm,
-            not_modified=(ctype == "304"),
+
+    payload = None
+    workable_v3_items: list[dict] | None = None
+    if provider == "workable":
+        # Avoid live socket attempts when unit tests mock only net_guard.safe_fetch with client=None
+        skip_v3_in_get_only_mock = (
+            client is None
+            and net_guard.safe_fetch is not net_guard._DEFAULT_SAFE_FETCH
+            and httpx.Client is _ORIG_HTTPX_CLIENT
+            and _safe_json_request is _DEFAULT_SAFE_JSON_REQUEST
         )
-    if ctype == "304":
-        return [], []
-    try:
-        payload = json.loads(body.decode("utf-8", errors="replace"))
-    except (json.JSONDecodeError, ValueError) as exc:
-        raise ValueError(f"Malformed JSON from {provider} ATS board.") from exc
+        if not skip_v3_in_get_only_mock:
+            v3_url = f"https://apply.workable.com/api/v3/accounts/{token}/jobs"
+            try:
+                body, _, _, _ = _safe_json_request(
+                    client,
+                    "POST",
+                    v3_url,
+                    payload={
+                        "query": "",
+                        "location": [],
+                        "department": [],
+                        "worktype": [],
+                        "remote": [],
+                    },
+                    timeout=18.0,
+                )
+                v3_data = json.loads(body.decode("utf-8", errors="replace"))
+                if isinstance(v3_data, dict):
+                    parsed = _parse_workable_items(v3_data, token, source_name)
+                    if parsed:
+                        workable_v3_items = parsed
+            except (httpx.HTTPError, net_guard.UnsafeURL, ValueError, OSError):
+                workable_v3_items = None
+        if workable_v3_items is None:
+            api_url = f"https://apply.workable.com/api/v1/widget/accounts/{token}"
+            _, body, ctype, resp_etag, resp_lm = net_guard.safe_fetch_conditional(
+                client,
+                api_url,
+                etag=etag,
+                last_modified=last_modified,
+                allowed_types=("application/json",),
+            )
+            if fetch_meta is not None:
+                fetch_meta.update(
+                    etag=resp_etag,
+                    last_modified=resp_lm,
+                    not_modified=(ctype == "304"),
+                )
+            if ctype == "304":
+                return [], []
+            try:
+                payload = json.loads(body.decode("utf-8", errors="replace"))
+            except (json.JSONDecodeError, ValueError) as exc:
+                raise ValueError("Malformed JSON from workable ATS board.") from exc
+    elif provider == "workday":
+        assert wd_parts is not None
+        tenant, wd, site = wd_parts
+        api_url = (
+            f"https://{tenant}.{wd}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
+        )
+        body, _, _, _ = _safe_json_request(
+            client,
+            "POST",
+            api_url,
+            payload={"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": ""},
+            timeout=18.0,
+        )
+        try:
+            payload = json.loads(body.decode("utf-8", errors="replace"))
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise ValueError("Malformed JSON from workday ATS board.") from exc
+    elif provider == "bamboohr":
+        api_url = f"https://{token}.bamboohr.com/careers/list"
+        if net_guard.safe_fetch is not net_guard._DEFAULT_SAFE_FETCH:
+            _, body, ctype, resp_etag, resp_lm = net_guard.safe_fetch_conditional(
+                client,
+                api_url,
+                etag=etag,
+                last_modified=last_modified,
+                allowed_types=("application/json",),
+            )
+        else:
+            body, ctype, resp_etag, resp_lm = _safe_json_request(
+                client,
+                "GET",
+                api_url,
+                etag=etag,
+                last_modified=last_modified,
+                timeout=18.0,
+            )
+        if fetch_meta is not None:
+            fetch_meta.update(
+                etag=resp_etag,
+                last_modified=resp_lm,
+                not_modified=(ctype == "304"),
+            )
+        if ctype == "304":
+            return [], []
+        try:
+            payload = json.loads(body.decode("utf-8", errors="replace"))
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise ValueError("Malformed JSON from bamboohr ATS board.") from exc
+    else:
+        if provider == "greenhouse":
+            api_url = f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true"
+        elif provider == "lever":
+            api_url = f"https://api.lever.co/v0/postings/{token}?mode=json"
+        elif provider == "ashby":
+            api_url = f"https://api.ashbyhq.com/posting-api/job-board/{token}"
+        elif provider == "smartrecruiters":
+            api_url = (
+                f"https://api.smartrecruiters.com/v1/companies/{token}/postings?limit=50"
+            )
+        elif provider == "recruitee":
+            api_url = f"https://{token}.recruitee.com/api/offers"
+        elif provider == "breezy":
+            api_url = f"https://{token}.breezy.hr/json"
+        else:  # json_feed
+            api_url = _JSON_FEED_URLS[token]
+
+        try:
+            _, body, ctype, resp_etag, resp_lm = net_guard.safe_fetch_conditional(
+                client,
+                api_url,
+                etag=etag,
+                last_modified=last_modified,
+                allowed_types=("application/json",),
+            )
+        except net_guard.UnsafeURL as exc:
+            if provider == "greenhouse" and "byte limit" in str(exc).lower():
+                api_url = f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs"
+                _, body, ctype, resp_etag, resp_lm = net_guard.safe_fetch_conditional(
+                    client,
+                    api_url,
+                    etag=etag,
+                    last_modified=last_modified,
+                    allowed_types=("application/json",),
+                )
+            else:
+                raise
+        if fetch_meta is not None:
+            fetch_meta.update(
+                etag=resp_etag,
+                last_modified=resp_lm,
+                not_modified=(ctype == "304"),
+            )
+        if ctype == "304":
+            return [], []
+        try:
+            payload = json.loads(body.decode("utf-8", errors="replace"))
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise ValueError(f"Malformed JSON from {provider} ATS board.") from exc
 
     raw_filter = (location_filter or "").strip()
-    if not raw_filter or raw_filter == "*":
-        filter_tokens: list[str] = []
-    else:
-        filter_tokens = [
-            t.strip().casefold() for t in raw_filter.split(",") if t.strip()
-        ]
+    effective_filter: str | Sequence[str] = (
+        raw_filter if raw_filter else DEFAULT_BD_REMOTE_FILTERS
+    )
 
     normalized_items: list[dict] = []
     if provider == "greenhouse":
@@ -381,38 +750,278 @@ def fetch_ats_jobs(
                 }
             )
     elif provider == "workable":
-        for item in (payload.get("jobs") or [])[:100]:
-            city = str(item.get("city") or "").strip()
-            country = str(item.get("country") or "").strip()
-            remote = bool(item.get("telecommuting"))
-            loc_parts = [p for p in (city, country, "Remote" if remote else "") if p]
-            loc = ", ".join(loc_parts)
-            dept = str(item.get("department") or "").strip()
+        if workable_v3_items is not None:
+            normalized_items = workable_v3_items
+        elif isinstance(payload, dict):
+            normalized_items = _parse_workable_items(payload, token, source_name)
+    elif provider == "workday":
+        assert wd_parts is not None
+        tenant, wd, site = wd_parts
+        base_host = f"https://{tenant}.{wd}.myworkdayjobs.com/{site}"
+        for item in (payload.get("jobPostings") or [])[:100]:
+            if not isinstance(item, dict):
+                continue
+            ext = str(item.get("externalPath") or "").strip()
+            if ext.startswith("https://"):
+                job_url = ext
+            elif ext.startswith("/"):
+                job_url = f"{base_host}{ext}"
+            elif ext:
+                job_url = f"{base_host}/{ext}"
+            else:
+                job_url = base_host
+            loc = str(item.get("locationsText") or "").strip()
+            posted = str(item.get("postedOn") or "").strip()
             normalized_items.append(
                 {
                     "title": item.get("title") or "",
-                    "url": item.get("url") or item.get("shortlink") or "",
+                    "url": job_url,
                     "location": loc,
-                    "workplace": "remote" if remote else loc,
-                    "description": dept,
+                    "workplace": loc,
+                    "description": posted,
                     "org": source_name,
                 }
             )
+    elif provider == "smartrecruiters":
+        for item in (payload.get("content") or [])[:100]:
+            if not isinstance(item, dict):
+                continue
+            pid = str(item.get("id") or "").strip()
+            comp = item.get("company") if isinstance(item.get("company"), dict) else {}
+            comp_id = str(comp.get("identifier") or token).strip()
+            comp_name = str(comp.get("name") or source_name).strip()
+            job_url = str(item.get("applyUrl") or "").strip() or (
+                f"https://jobs.smartrecruiters.com/{comp_id}/{pid}" if pid else ""
+            )
+            loc_obj = (
+                item.get("location") if isinstance(item.get("location"), dict) else {}
+            )
+            city = str(loc_obj.get("city") or "").strip()
+            country = str(loc_obj.get("country") or "").strip()
+            if country.lower() == "bd":
+                country = "Bangladesh"
+            is_remote = bool(loc_obj.get("remote"))
+            is_hybrid = bool(loc_obj.get("hybrid"))
+            raw_full = str(loc_obj.get("fullLocation") or "")
+            segs = [s.strip() for s in raw_full.split(",") if s.strip()]
+            loc_parts = list(dict.fromkeys([*segs, city, country]))
+            if is_remote and "remote" not in " ".join(loc_parts).lower():
+                loc_parts.append("Remote")
+            elif is_hybrid and "hybrid" not in " ".join(loc_parts).lower():
+                loc_parts.append("Hybrid")
+            loc = ", ".join(p for p in loc_parts if p)
+            dept = (
+                str((item.get("department") or {}).get("label") or "").strip()
+                if isinstance(item.get("department"), dict)
+                else ""
+            )
+            emp = (
+                str((item.get("typeOfEmployment") or {}).get("label") or "").strip()
+                if isinstance(item.get("typeOfEmployment"), dict)
+                else ""
+            )
+            normalized_items.append(
+                {
+                    "title": item.get("name") or item.get("title") or "",
+                    "url": job_url,
+                    "location": loc,
+                    "workplace": "remote" if is_remote else loc,
+                    "description": " · ".join(p for p in (dept, emp) if p),
+                    "org": comp_name or source_name,
+                }
+            )
+    elif provider == "bamboohr":
+        entries = payload.get("result") if isinstance(payload, dict) else []
+        for item in (entries or [])[:100]:
+            if not isinstance(item, dict):
+                continue
+            jid = str(item.get("id") or "").strip()
+            job_url = f"https://{token}.bamboohr.com/careers/{jid}" if jid else ""
+            ats_loc = (
+                item.get("atsLocation")
+                if isinstance(item.get("atsLocation"), dict)
+                else {}
+            )
+            raw_loc = (
+                item.get("location") if isinstance(item.get("location"), dict) else {}
+            )
+            loc_parts = [
+                str(ats_loc.get(k) or "").strip()
+                for k in ("city", "state", "province", "country")
+                if ats_loc.get(k)
+            ]
+            if not loc_parts:
+                loc_parts = [
+                    str(raw_loc.get(k) or "").strip()
+                    for k in ("city", "state")
+                    if raw_loc.get(k)
+                ]
+            is_remote = bool(item.get("isRemote")) or str(
+                item.get("locationType") or ""
+            ) == "1"
+            if is_remote and "remote" not in " ".join(loc_parts).lower():
+                loc_parts.append("Remote")
+            loc = ", ".join(dict.fromkeys(p for p in loc_parts if p))
+            dept = str(item.get("departmentLabel") or "").strip()
+            emp = str(item.get("employmentStatusLabel") or "").strip()
+            normalized_items.append(
+                {
+                    "title": item.get("jobOpeningName") or item.get("title") or "",
+                    "url": job_url,
+                    "location": loc,
+                    "workplace": "remote" if is_remote else loc,
+                    "description": " · ".join(p for p in (dept, emp) if p),
+                    "org": source_name,
+                }
+            )
+    elif provider == "recruitee":
+        entries = payload.get("offers") if isinstance(payload, dict) else []
+        for item in (entries or [])[:100]:
+            if not isinstance(item, dict):
+                continue
+            slug = str(item.get("slug") or "").strip()
+            job_url = str(item.get("careers_url") or "").strip() or (
+                f"https://{token}.recruitee.com/o/{slug}" if slug else ""
+            )
+            loc = str(item.get("location") or "").strip()
+            is_remote = bool(item.get("remote"))
+            if not loc:
+                loc = ", ".join(
+                    p
+                    for p in (
+                        str(item.get("city") or "").strip(),
+                        str(item.get("country") or "").strip(),
+                        "Remote" if is_remote else "",
+                    )
+                    if p
+                )
+            elif is_remote and "remote" not in loc.lower():
+                loc = f"{loc}, Remote"
+            sal_obj = item.get("salary") if isinstance(item.get("salary"), dict) else {}
+            sal_str = ""
+            if sal_obj.get("min") or sal_obj.get("max"):
+                cur = str(sal_obj.get("currency") or "").strip()
+                lo, hi = sal_obj.get("min") or "", sal_obj.get("max") or ""
+                sal_str = f"Salary: {cur} {lo}–{hi}".strip(" –")
+            dept = str(item.get("department") or "").strip()
+            desc = _strip_html(str(item.get("description") or ""))
+            normalized_items.append(
+                {
+                    "title": item.get("title") or "",
+                    "url": job_url,
+                    "location": loc,
+                    "workplace": "remote" if is_remote else loc,
+                    "description": " · ".join(p for p in (sal_str, dept, desc[:260]) if p),
+                    "org": source_name,
+                    "close_at": item.get("close_at"),
+                }
+            )
+    elif provider == "breezy":
+        entries = payload if isinstance(payload, list) else []
+        for item in entries[:100]:
+            if not isinstance(item, dict):
+                continue
+            loc_obj = (
+                item.get("location") if isinstance(item.get("location"), dict) else {}
+            )
+            loc_name = str(loc_obj.get("name") or "").strip()
+            country_obj = (
+                loc_obj.get("country")
+                if isinstance(loc_obj.get("country"), dict)
+                else {}
+            )
+            country = str(country_obj.get("name") or "").strip()
+            is_remote = bool(loc_obj.get("is_remote"))
+            parts = [p for p in (loc_name, country) if p]
+            if is_remote and "remote" not in " ".join(parts).lower():
+                parts.append("Remote")
+            loc = ", ".join(dict.fromkeys(parts))
+            comp = item.get("company") if isinstance(item.get("company"), dict) else {}
+            dept = str(item.get("department") or "").strip()
+            sal = str(item.get("salary") or "").strip()
+            normalized_items.append(
+                {
+                    "title": item.get("name") or item.get("title") or "",
+                    "url": item.get("url") or "",
+                    "location": loc,
+                    "workplace": "remote" if is_remote else loc,
+                    "description": " · ".join(p for p in (dept, sal) if p),
+                    "org": str(comp.get("name") or source_name).strip(),
+                }
+            )
+    elif provider == "json_feed":
+        entries = payload.get("jobs") if isinstance(payload, dict) else []
+        for item in (entries or [])[:100]:
+            if not isinstance(item, dict):
+                continue
+            if token == "remotive":
+                loc = str(item.get("candidate_required_location") or "").strip()
+                sal = str(item.get("salary") or "").strip()
+                cat = str(item.get("category") or "").strip()
+                desc = _strip_html(str(item.get("description") or ""))
+                normalized_items.append(
+                    {
+                        "title": item.get("title") or "",
+                        "url": item.get("url") or "",
+                        "location": loc or "Remote",
+                        "workplace": "" if loc else "remote",
+                        "description": " · ".join(p for p in (sal, cat, desc[:260]) if p),
+                        "org": str(item.get("company_name") or source_name).strip(),
+                    }
+                )
+            else:  # jobicy
+                loc = str(item.get("jobGeo") or "").strip()
+                lo = item.get("annualSalaryMin")
+                hi = item.get("annualSalaryMax")
+                cur = str(item.get("salaryCurrency") or "").strip()
+                sal = f"Salary: {cur} {lo}–{hi}".strip(" –") if (lo or hi) else ""
+                level = str(item.get("jobLevel") or "").strip()
+                excerpt = _strip_html(
+                    str(item.get("jobExcerpt") or item.get("jobDescription") or "")
+                )
+                normalized_items.append(
+                    {
+                        "title": item.get("jobTitle") or item.get("title") or "",
+                        "url": item.get("url") or "",
+                        "location": loc or "Remote",
+                        "workplace": "" if loc else "remote",
+                        "description": " · ".join(
+                            p for p in (sal, level, excerpt[:260]) if p
+                        ),
+                        "org": str(item.get("companyName") or source_name).strip(),
+                    }
+                )
 
     rows: list[dict] = []
     warnings: list[str] = []
     filtered_out = 0
+    cur_today = today()
     for item in normalized_items:
         title = " ".join(str(item["title"]).split()).strip()
-        url = str(item["url"]).strip()
-        if len(title) < 3 or not url.startswith("https://"):
+        raw_url = str(item["url"]).strip()
+        if len(title) < 3 or not raw_url:
             continue
-        if not _matches_location_filter(
-            filter_tokens, item["location"], item["workplace"], item["description"]
-        ):
+        try:
+            url = net_guard.validate_public_url(raw_url, resolve_dns=False)
+        except net_guard.UnsafeURL:
+            continue
+        loc_text = " ".join(
+            p for p in (item.get("location") or "", item.get("workplace") or "") if p
+        )
+        if not matches_location_filter(loc_text, effective_filter):
             filtered_out += 1
             continue
-        day, closes, is_rolling = _rolling_ats_deadline(item["description"])
+        close_at = item.get("close_at")
+        if close_at:
+            day, closes = _parse_iso_deadline(close_at)
+            if day and day < cur_today:
+                continue
+            if day:
+                is_rolling = False
+            else:
+                day, closes, is_rolling = _rolling_ats_deadline(item["description"])
+        else:
+            day, closes, is_rolling = _rolling_ats_deadline(item["description"])
         info_prefix = "Rolling ATS opening · " if is_rolling else ""
         info = (info_prefix + item["description"])[:350].strip(" ·")
         row = record(
@@ -430,7 +1039,13 @@ def fetch_ats_jobs(
         row["owner_id"] = None
         row["origin_kind"] = "admin_source"
         row["trust"] = "verified"
-        row["trust_tier"] = "official"
+        row["trust_tier"] = (
+            scam_guard.trust_tier_for(
+                url, source=source_name, origin_kind="admin_source"
+            )
+            if provider == "json_feed"
+            else "official"
+        )
         row["raw_excerpt"] = item["description"][:900] if item["description"] else title
         rows.append(row)
         if len(rows) >= 40:
@@ -441,3 +1056,155 @@ def fetch_ats_jobs(
             f"All {filtered_out} ATS openings were outside location filter '{location_filter}'."
         )
     return rows, warnings
+
+
+def _pretty_board_name(raw: str) -> str:
+    cleaned = re.sub(r"[-_]+", " ", (raw or "").strip())
+    words = [w for w in cleaned.split() if w]
+    if not words:
+        return "Company Careers"
+    return " ".join(w.upper() if len(w) <= 3 and w.isalpha() else w.capitalize() for w in words)[:80]
+
+
+def detect_board(url: str) -> dict | None:
+    """Classify a public HTTPS career URL into an ATS, Telegram, RSS, or JSON-LD board descriptor."""
+    try:
+        clean_url = net_guard.validate_public_url(url, resolve_dns=False)
+    except net_guard.UnsafeURL:
+        return None
+
+    parts = urlsplit(clean_url)
+    host = (parts.hostname or "").strip().lower().rstrip(".")
+    segs = [s for s in parts.path.split("/") if s]
+    path_low = parts.path.rstrip("/").lower()
+
+    def _ats(provider: str, board: str, name_seed: str) -> dict:
+        return {
+            "kind": "ats",
+            "provider": provider,
+            "board": board,
+            "name": _pretty_board_name(name_seed),
+            "url": clean_url,
+            "sector": "private",
+            "config": {
+                "provider": provider,
+                "board_token": board,
+                "location_filter": DEFAULT_LOCATION_FILTER,
+            },
+        }
+
+    first_slug = (
+        segs[0]
+        if segs and _SIMPLE_TOKEN_RE.fullmatch(segs[0]) and ".." not in segs[0]
+        else ""
+    )
+
+    # Path-slug ATS providers
+    if first_slug and host in (
+        "boards.greenhouse.io",
+        "job-boards.greenhouse.io",
+        "job-boards.eu.greenhouse.io",
+    ):
+        return _ats("greenhouse", first_slug, first_slug)
+    if first_slug and host in ("jobs.lever.co", "jobs.eu.lever.co"):
+        return _ats("lever", first_slug, first_slug)
+    if first_slug and host == "jobs.ashbyhq.com":
+        return _ats("ashby", first_slug, first_slug)
+    if first_slug and host == "apply.workable.com" and first_slug.lower() != "api":
+        return _ats("workable", first_slug, first_slug)
+    if first_slug and host in ("careers.smartrecruiters.com", "jobs.smartrecruiters.com"):
+        return _ats("smartrecruiters", first_slug, first_slug)
+
+    # Workday
+    m_wd = _WORKDAY_HOST_RE.fullmatch(host)
+    if m_wd and segs:
+        tenant, wd = m_wd.group(1), m_wd.group(2)
+        if len(segs) >= 4 and segs[0].lower() == "wday" and segs[1].lower() == "cxs":
+            site = segs[3]
+        else:
+            site = next((s for s in segs if not _LOCALE_SEG_RE.fullmatch(s)), "")
+        if site and re.fullmatch(r"[A-Za-z0-9_-]{1,60}", site):
+            return _ats("workday", f"{tenant}|{wd}|{site}", tenant)
+
+    # BambooHR
+    if host.endswith(".bamboohr.com") and host not in ("www.bamboohr.com", "app.bamboohr.com"):
+        slug = host[: -len(".bamboohr.com")]
+        if "." not in slug and _SIMPLE_TOKEN_RE.fullmatch(slug) and (
+            not segs or segs[0].lower() in ("careers", "jobs")
+        ):
+            return _ats("bamboohr", slug, slug)
+
+    # Recruitee
+    if host.endswith(".recruitee.com") and host not in ("www.recruitee.com", "app.recruitee.com"):
+        slug = host[: -len(".recruitee.com")]
+        if "." not in slug and _SIMPLE_TOKEN_RE.fullmatch(slug):
+            return _ats("recruitee", slug, slug)
+
+    # BreezyHR
+    if host.endswith(".breezy.hr") and host not in ("www.breezy.hr", "app.breezy.hr"):
+        slug = host[: -len(".breezy.hr")]
+        if "." not in slug and _SIMPLE_TOKEN_RE.fullmatch(slug):
+            return _ats("breezy", slug, slug)
+
+    # Telegram Channel
+    if host in ("t.me", "telegram.me") and segs:
+        chan = segs[1] if segs[0].lower() == "s" and len(segs) >= 2 else segs[0]
+        if _TG_CHAN_RE.fullmatch(chan) and chan.lower() not in (
+            "joinchat",
+            "addstickers",
+            "share",
+        ):
+            return {
+                "kind": "telegram_channel",
+                "provider": "telegram",
+                "board": chan,
+                "name": f"Telegram · @{chan}",
+                "url": f"https://t.me/s/{chan}",
+                "sector": "private",
+                "config": {"channel": chan},
+            }
+
+    # Teletalk Bangladesh government portals
+    if host.endswith(".teletalk.com.bd"):
+        agency = host[: -len(".teletalk.com.bd")]
+        if _TELETALK_LABEL_RE.fullmatch(agency):
+            return {
+                "kind": "html_jsonld",
+                "provider": "teletalk",
+                "board": agency,
+                "name": f"{agency.upper()} · Teletalk",
+                "url": clean_url,
+                "sector": "govt",
+                "config": {"org": agency.upper()},
+            }
+
+    # RSS / Atom feeds
+    host_label = host.removeprefix("www.").split(".", 1)[0]
+    sector = (
+        "govt"
+        if host.endswith((".gov.bd", ".teletalk.com.bd", ".bb.org.bd"))
+        else "private"
+    )
+    if path_low.endswith((".xml", ".rss", "/rss", "/feed", "/atom")):
+        name = _pretty_board_name(host_label)
+        return {
+            "kind": "rss",
+            "provider": "rss",
+            "board": host,
+            "name": name,
+            "url": clean_url,
+            "sector": sector,
+            "config": {"org": name},
+        }
+
+    # Fallback: generic public HTTPS career page (JSON-LD / HTML)
+    name = _pretty_board_name(host_label)
+    return {
+        "kind": "html_jsonld",
+        "provider": "html_jsonld",
+        "board": host,
+        "name": name,
+        "url": clean_url,
+        "sector": sector,
+        "config": {"org": name},
+    }

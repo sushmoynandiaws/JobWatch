@@ -59,7 +59,29 @@ type DynamicKind =
   | "search_query"
   | "telegram_channel"
   | "ats";
-type AtsProvider = "greenhouse" | "lever" | "ashby" | "workable";
+type AtsProvider =
+  | "greenhouse"
+  | "lever"
+  | "ashby"
+  | "workable"
+  | "workday"
+  | "smartrecruiters"
+  | "bamboohr"
+  | "recruitee"
+  | "breezy"
+  | "json_feed";
+const ATS_PROVIDERS: AtsProvider[] = [
+  "greenhouse",
+  "lever",
+  "ashby",
+  "workable",
+  "workday",
+  "smartrecruiters",
+  "bamboohr",
+  "recruitee",
+  "breezy",
+  "json_feed",
+];
 
 function normalizePlan(plan: Plan): Plan {
   return {
@@ -323,7 +345,7 @@ function AddSourceForm({
     setUrlRegex(String(cfg.pattern || cfg.url_pattern || ""));
     setTgChannel(String(cfg.channel || ""));
     const prov = String(cfg.provider || "greenhouse");
-    if (["greenhouse", "lever", "ashby", "workable"].includes(prov)) {
+    if (ATS_PROVIDERS.includes(prov as AtsProvider)) {
       setAtsProvider(prov as AtsProvider);
     }
     setAtsSlug(String(cfg.board_token || cfg.token || cfg.slug || ""));
@@ -519,8 +541,8 @@ function AddSourceForm({
             </option>
             <option value="ats">
               {t(
-                "ATS বোর্ড (Greenhouse / Lever / Ashby / Workable)",
-                "ATS Board — Greenhouse / Lever / Ashby / Workable",
+                "ATS বোর্ড ও রিমোট ফিড (Greenhouse / Workday / ইত্যাদি)",
+                "ATS Board & Remote Feed (Greenhouse / Workday / …)",
               )}
             </option>
           </select>
@@ -555,6 +577,14 @@ function AddSourceForm({
                 <option value="lever">Lever</option>
                 <option value="ashby">Ashby</option>
                 <option value="workable">Workable</option>
+                <option value="workday">Workday (tenant|wdN|site)</option>
+                <option value="smartrecruiters">SmartRecruiters</option>
+                <option value="bamboohr">BambooHR</option>
+                <option value="recruitee">Recruitee</option>
+                <option value="breezy">BreezyHR</option>
+                <option value="json_feed">
+                  Remote JSON Feed (remotive / jobicy)
+                </option>
               </select>
             </label>
             <label>
@@ -563,7 +593,13 @@ function AddSourceForm({
                 required
                 value={atsSlug}
                 onChange={(e) => setAtsSlug(e.target.value)}
-                placeholder="company-slug"
+                placeholder={
+                  atsProvider === "workday"
+                    ? "tenant|wd5|External"
+                    : atsProvider === "json_feed"
+                      ? "remotive"
+                      : "company-slug"
+                }
               />
             </label>
           </div>
@@ -725,6 +761,10 @@ function sourceKindLabel(kind: string | undefined, t: Translate) {
       return t("টেলিগ্রাম চ্যানেল", "Telegram Channel");
     case "ats":
       return "ATS";
+    case "html_jsonld":
+      return "JSON-LD / HTML";
+    case "json_feed":
+      return t("JSON ফিড", "JSON Feed");
     default:
       return t("বিল্ট-ইন", "Built-in");
   }

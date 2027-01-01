@@ -28,7 +28,9 @@ import {
   Trash2,
   RefreshCw,
   Check,
+  Copy,
   Globe,
+  Plus,
   Sparkles,
   Upload,
   Send,
@@ -51,6 +53,7 @@ import {
   semanticSearch,
   showNotice,
   subjectLabel,
+  submitCompanyBoard,
   toBnDigits,
   type LiveSearchResult,
   type SavedMeta,
@@ -216,6 +219,228 @@ function ProvenanceTags({ job, t }: { job: Job; t: Translate }) {
         <span className="tag caution">{t("অযাচাইকৃত", "Unverified")}</span>
       )}
     </>
+  );
+}
+function FacetTags({ job, t }: { job: Job; t: Translate }) {
+  const isFresh = job.liveness === "fresh";
+  const isStale = job.liveness === "stale";
+  const isRemote = job.work_mode === "remote";
+  const isHybrid = job.work_mode === "hybrid";
+  const isFresher = job.seniority === "fresher";
+  const isIntern = job.seniority === "intern";
+  const salary = job.salary_text?.trim() || "";
+  if (
+    !isFresh &&
+    !isStale &&
+    !isRemote &&
+    !isHybrid &&
+    !isFresher &&
+    !isIntern &&
+    !salary
+  ) {
+    return null;
+  }
+  return (
+    <>
+      {isFresh && <span className="tag fresh">{t("তাজা", "Fresh")}</span>}
+      {isStale && (
+        <span className="tag stale">
+          {t("সম্ভাব্য পুরোনো", "Possibly stale")}
+        </span>
+      )}
+      {isRemote && <span className="tag capture">{t("রিমোট", "Remote")}</span>}
+      {isHybrid && (
+        <span className="tag capture">{t("হাইব্রিড", "Hybrid")}</span>
+      )}
+      {isFresher && (
+        <span className="tag personal">{t("ফ্রেশার", "Fresher")}</span>
+      )}
+      {isIntern && (
+        <span className="tag personal">{t("ইন্টার্ন", "Intern")}</span>
+      )}
+      {salary && <span className="tag salary">{salary}</span>}
+    </>
+  );
+}
+function SubmitBoardSection({
+  t,
+  reload,
+  flash,
+}: {
+  t: Translate;
+  reload: () => Promise<void>;
+  flash: (msg: string) => void;
+}) {
+  const [url, setUrl] = useState("");
+  const [name, setName] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [err, setErr] = useState("");
+  async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const cleanUrl = url.trim();
+    if (!cleanUrl || submitting) return;
+    setSubmitting(true);
+    setErr("");
+    try {
+      const res = await submitCompanyBoard(cleanUrl, name.trim() || undefined);
+      setUrl("");
+      setName("");
+      flash(
+        t(
+          `${res.source.name} যুক্ত হয়েছে · ${toBnDigits(res.ingested)}টি চাকরি`,
+          `Added ${res.source.name} · ${res.ingested} jobs`,
+        ),
+      );
+      await reload();
+    } catch (error) {
+      setErr((error as Error).message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+  return (
+    <form className="subpanel form" onSubmit={(e) => void onSubmit(e)}>
+      <strong>{t("কোম্পানির বোর্ড যোগ করুন", "Submit Company Board")}</strong>
+      <small>
+        {t(
+          "Greenhouse, Lever, Ashby, Workday বা *.teletalk.com.bd ক্যারিয়ার লিংক দিন।",
+          "Paste a Greenhouse, Lever, Ashby, Workday, or *.teletalk.com.bd board URL.",
+        )}
+      </small>
+      <label>
+        {t("বোর্ডের লিংক (HTTPS)", "Board URL (HTTPS)")}
+        <input
+          type="url"
+          required
+          value={url}
+          disabled={submitting}
+          onChange={(e) => setUrl(e.target.value)}
+          placeholder="https://boards.greenhouse.io/... | https://agency.teletalk.com.bd"
+        />
+      </label>
+      <label>
+        {t("প্রতিষ্ঠানের নাম (ঐচ্ছিক)", "Company name (optional)")}
+        <input
+          type="text"
+          maxLength={80}
+          value={name}
+          disabled={submitting}
+          onChange={(e) => setName(e.target.value)}
+          placeholder={t(
+            "ফাঁকা রাখলে স্বয়ংক্রিয়ভাবে শনাক্ত হবে",
+            "Optional (auto-detected)",
+          )}
+        />
+      </label>
+      <button className="primary" type="submit" disabled={submitting}>
+        <Plus />
+        {submitting
+          ? t("যাচাই ও যুক্ত করা হচ্ছে…", "Detecting & adding…")
+          : t("কোম্পানির বোর্ড যোগ করুন", "Submit Company Board")}
+      </button>
+      {err && <p role="alert">{err}</p>}
+    </form>
+  );
+}
+function OpenApiMcpSection({
+  t,
+  flash,
+}: {
+  t: Translate;
+  flash: (msg: string) => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const origin = window.location.origin;
+  const mcpConfig = JSON.stringify(
+    { mcpServers: { "jobwatch-bd": { url: `${origin}/api/v1/mcp` } } },
+    null,
+    2,
+  );
+  const endpoints = [
+    "/api/v1/jobs",
+    "/api/v1/jobs/search",
+    "/api/v1/stats",
+    "/api/v1/mcp",
+  ];
+  async function copyText(text: string, msg: string, markConfig = false) {
+    try {
+      await navigator.clipboard.writeText(text);
+      if (markConfig) {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 2200);
+      }
+      flash(msg);
+    } catch {
+      flash(
+        t(
+          "ক্লিপবোর্ডে কপি করা যায়নি — লেখাটি ম্যানুয়ালি কপি করুন।",
+          "Could not access clipboard — please copy manually.",
+        ),
+      );
+    }
+  }
+  return (
+    <details className="disclosure mcpbox">
+      <summary>
+        <span>{t("Open API ও MCP সার্ভার", "Open API & MCP")}</span>
+        <ChevronDown />
+      </summary>
+      <div className="mcpbody">
+        <small>
+          {t(
+            "কোনো কী ছাড়াই পাবলিক জব API এবং Claude, ChatGPT বা Cursor-এর জন্য রিড-অনলি MCP সার্ভার।",
+            "Keyless public job endpoints and a read-only MCP server for Claude, ChatGPT, or Cursor.",
+          )}
+        </small>
+        <div className="mcplinks">
+          {endpoints.map((path) => {
+            const full = origin + path;
+            const isMcp = path === "/api/v1/mcp";
+            return (
+              <div className="mcplink" key={path}>
+                {isMcp ? (
+                  <span>POST {path}</span>
+                ) : (
+                  <a href={full} target="_blank" rel="noreferrer">
+                    {path} <ExternalLink />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  className="icon"
+                  aria-label={t(`${path} কপি করুন`, `Copy ${path}`)}
+                  onClick={() =>
+                    void copyText(
+                      full,
+                      t(`${path} কপি হয়েছে`, `Copied ${path}`),
+                    )
+                  }
+                >
+                  <Copy />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+        <pre className="mcpcode">{mcpConfig}</pre>
+        <button
+          type="button"
+          className="soft"
+          onClick={() =>
+            void copyText(
+              mcpConfig,
+              t("MCP কনফিগ কপি হয়েছে", "MCP config copied"),
+              true,
+            )
+          }
+        >
+          {copied ? <Check /> : <Copy />}
+          {copied
+            ? t("কপি হয়েছে", "Copied")
+            : t("কপি করুন", "Copy MCP config")}
+        </button>
+      </div>
+    </details>
   );
 }
 function SavedPipelineDetail({
@@ -456,6 +681,10 @@ function App() {
     [pending, next] = useState<Panel>("");
   const [q, query] = useState(""),
     [sector, filter] = useState("all"),
+    [workMode, setWorkMode] = useState<"" | "remote" | "hybrid">(""),
+    [seniority, setSeniority] = useState<"" | "fresher_intern">(""),
+    [freshOnly, setFreshOnly] = useState(false),
+    [hideStale, setHideStale] = useState(false),
     [savedStage, setSavedStage] = useState<"all" | SavedStatus>("all"),
     [semHits, setSemHits] = useState<SemanticSearchHit[]>([]),
     [page, paginate] = useState(1),
@@ -557,6 +786,10 @@ function App() {
       open("");
       query("");
       filter("all");
+      setWorkMode("");
+      setSeniority("");
+      setFreshOnly(false);
+      setHideStale(false);
       setSavedStage("all");
       paginate(1);
     };
@@ -731,7 +964,7 @@ function App() {
     unread = notes.filter((n) => !n.seen).length;
   const current = currentTab;
   const selected = s.jobs.find((j) => j.id === chosen?.id) || chosen;
-  const openJobs = s.jobs.filter((j) => !j.expired);
+  const openJobs = s.jobs.filter((j) => !j.expired && j.liveness !== "dead");
   const savedJobs = s.jobs.filter((j) => s.saved?.includes(j.id));
   const upcoming = s.reminders?.filter((r) => r.status === "pending") || [],
     matched = openJobs.filter((j) => j.reasons.length && !j.blocked.length);
@@ -750,9 +983,26 @@ function App() {
       : current === "matches"
         ? matched
         : openJobs;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const hasFacet = Boolean(workMode || seniority || freshOnly || hideStale);
+  const matchesFacets = (j: Job) => {
+    if (current !== "explore") return true;
+    if (workMode && j.work_mode !== workMode) return false;
+    if (
+      seniority === "fresher_intern" &&
+      j.seniority !== "fresher" &&
+      j.seniority !== "intern"
+    )
+      return false;
+    if (freshOnly && j.liveness !== "fresh" && j.first_seen < nowSec - 86400)
+      return false;
+    if (hideStale && j.liveness === "stale") return false;
+    return true;
+  };
   const literal = all.filter(
     (j) =>
       (sector === "all" || j.sector === sector) &&
+      matchesFacets(j) &&
       [
         j.title,
         j.org,
@@ -790,6 +1040,7 @@ function App() {
       const found = openById.get(hit.job_id);
       if (!found || found.expired) continue;
       if (sector !== "all" && found.sector !== sector) continue;
+      if (!matchesFacets(found)) continue;
       semScores.set(found.id, hit.score);
       semanticOnly.push(found);
     }
@@ -885,6 +1136,11 @@ function App() {
         onClick={() => {
           query("");
           filter("all");
+          setWorkMode("");
+          setSeniority("");
+          setFreshOnly(false);
+          setHideStale(false);
+          paginate(1);
           go("explore");
         }}
       >
@@ -1076,6 +1332,94 @@ function App() {
                   </select>
                   <ProfileButton />
                 </div>
+                {current === "explore" && (
+                  <div
+                    className="facetbar"
+                    role="group"
+                    aria-label={t("দ্রুত ফিল্টার", "Quick filters")}
+                  >
+                    <button
+                      type="button"
+                      className={"facetpill" + (!hasFacet ? " on" : "")}
+                      aria-pressed={!hasFacet}
+                      onClick={() => {
+                        setWorkMode("");
+                        setSeniority("");
+                        setFreshOnly(false);
+                        setHideStale(false);
+                        paginate(1);
+                      }}
+                    >
+                      {t("সব", "All")}
+                    </button>
+                    <button
+                      type="button"
+                      className={
+                        "facetpill" + (workMode === "remote" ? " on" : "")
+                      }
+                      aria-pressed={workMode === "remote"}
+                      onClick={() => {
+                        setWorkMode(workMode === "remote" ? "" : "remote");
+                        paginate(1);
+                      }}
+                    >
+                      {t("রিমোট", "Remote")}
+                    </button>
+                    <button
+                      type="button"
+                      className={
+                        "facetpill" + (workMode === "hybrid" ? " on" : "")
+                      }
+                      aria-pressed={workMode === "hybrid"}
+                      onClick={() => {
+                        setWorkMode(workMode === "hybrid" ? "" : "hybrid");
+                        paginate(1);
+                      }}
+                    >
+                      {t("হাইব্রিড", "Hybrid")}
+                    </button>
+                    <button
+                      type="button"
+                      className={
+                        "facetpill" +
+                        (seniority === "fresher_intern" ? " on" : "")
+                      }
+                      aria-pressed={seniority === "fresher_intern"}
+                      onClick={() => {
+                        setSeniority(
+                          seniority === "fresher_intern"
+                            ? ""
+                            : "fresher_intern",
+                        );
+                        paginate(1);
+                      }}
+                    >
+                      {t("ফ্রেশার / ইন্টার্ন", "Fresher / Intern")}
+                    </button>
+                    <button
+                      type="button"
+                      className={"facetpill" + (freshOnly ? " on" : "")}
+                      aria-pressed={freshOnly}
+                      onClick={() => {
+                        setFreshOnly(!freshOnly);
+                        paginate(1);
+                      }}
+                    >
+                      {t("গত ২৪ ঘণ্টা", "Last 24h")}
+                    </button>
+                    <button
+                      type="button"
+                      className={"facetpill" + (hideStale ? " on" : "")}
+                      aria-pressed={hideStale}
+                      onClick={() => {
+                        setHideStale(!hideStale);
+                        paginate(1);
+                      }}
+                    >
+                      {t("ঘোস্ট লুকান", "Hide stale")}
+                    </button>
+                  </div>
+                )}
               </div>
             </section>
           )}
@@ -1451,6 +1795,7 @@ function App() {
                                   </span>
                                 )}
                               <ProvenanceTags job={j} t={t} />
+                              <FacetTags job={j} t={t} />
                               {!!j.grade && (
                                 <b>
                                   {t("গ্রেড ", "Grade ")}
@@ -1800,6 +2145,7 @@ function App() {
                   </span>
                 )}
                 <ProvenanceTags job={selected} t={t} />
+                <FacetTags job={selected} t={t} />
               </div>
               <h2 id="modal-heading">{selected.title}</h2>
               <h3>{selected.org}</h3>
@@ -2103,6 +2449,10 @@ function App() {
                   </small>
                 )}
               </section>
+              {user && (
+                <SubmitBoardSection t={t} reload={reload} flash={flash} />
+              )}
+              <OpenApiMcpSection t={t} flash={flash} />
               {s.sources.map((src) => (
                 <div className="line" key={src.name}>
                   <div>

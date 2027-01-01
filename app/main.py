@@ -40,8 +40,10 @@ from . import (
     enrichment,
     gateway,
     live_bus,
+    liveness,
     messaging,
     net_guard,
+    public_api,
     push_bridges,
     radar,
     scam_guard,
@@ -111,6 +113,7 @@ def bootstrap_admin():
 async def lifespan(app):
     init()
     bootstrap_admin()
+    worker.bootstrap_live_engine()
     stop = threading.Event()
     if os.getenv("WORKERS", "1") == "1":
         for name in (
@@ -164,6 +167,18 @@ async def protect(req: Request, call_next):
     if req.headers.get("host") not in {urlsplit(x).netloc for x in allowed}:
         return JSONResponse({"detail": "Unexpected host"}, status_code=400)
 
+    is_public_v1 = req.url.path.startswith("/api/v1/")
+    is_public_mcp = req.url.path == "/api/v1/mcp"
+    if is_public_v1 and req.method == "OPTIONS":
+        return Response(
+            status_code=204,
+            headers={
+                "Access-Control-Allow-Origin": "*",
+                "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                "Access-Control-Allow-Headers": "Content-Type, Accept, Mcp-Session-Id",
+            },
+        )
+
     is_ext_capture = bool(
         req.url.path == "/api/capture"
         and origin
@@ -204,7 +219,11 @@ async def protect(req: Request, call_next):
             )
         )
     )
-    if req.method not in ("HEAD", "GET", "OPTIONS") and not is_hmac_webhook:
+    if (
+        req.method not in ("HEAD", "GET", "OPTIONS")
+        and not is_hmac_webhook
+        and not is_public_mcp
+    ):
         if is_ext_capture:
             auth_hdr = (req.headers.get("authorization") or "").strip()
             if req.headers.get("x-jobwatch") != "1" or not auth_hdr.startswith("Bearer "):
@@ -216,7 +235,13 @@ async def protect(req: Request, call_next):
     if is_ext_capture:
         res.headers["Access-Control-Allow-Origin"] = origin
         res.headers["Vary"] = "Origin"
-    if req.url.path.startswith("/api") and req.url.path != "/api/stream":
+    elif is_public_v1:
+        res.headers["Access-Control-Allow-Origin"] = "*"
+    if (
+        req.url.path.startswith("/api")
+        and req.url.path != "/api/stream"
+        and not (is_public_v1 and "cache-control" in res.headers)
+    ):
         res.headers["Cache-Control"] = "no-store"
     res.headers["Content-Security-Policy"] = (
         "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
@@ -1066,8 +1091,9 @@ def serialize_job(j, u=None, *, expired: bool = False):
     out = dict(
         **fields(
             j,
-            "id title org sector grade info location source deadline closes url first_seen scope origin_kind trust trust_tier raw_excerpt",
+            "id title org sector grade info location source deadline closes url first_seen scope origin_kind trust trust_tier raw_excerpt work_mode seniority salary_text",
         ),
+        liveness=liveness.effective_liveness(j),
         expired=expired,
         also_seen_on=list(j.also_seen_on or []),
         scam_flags=list(j.scam_flags or []),
@@ -2512,7 +2538,14 @@ def review_employer_submission(
 
 
 _CUSTOM_SOURCE_KINDS = Literal[
-    "rss", "sitemap", "ai_page", "search_query", "ats", "telegram_channel"
+    "rss",
+    "sitemap",
+    "ai_page",
+    "html_jsonld",
+    "search_query",
+    "ats",
+    "json_feed",
+    "telegram_channel",
 ]
 
 
@@ -2521,7 +2554,7 @@ class SourceCreate(BaseModel):
     kind: _CUSTOM_SOURCE_KINDS
     url: str = Field(default="", max_length=2000)
     sector: Literal["govt", "private"] = "private"
-    interval_min: int = Field(default=60, ge=15, le=1440)
+    interval_min: int = Field(default=60, ge=5, le=1440)
     enabled: bool = True
     config: dict = Field(default_factory=dict)
 
@@ -2529,10 +2562,18 @@ class SourceCreate(BaseModel):
 class SourceUpdate(BaseModel):
     url: str | None = Field(default=None, max_length=2000)
     kind: Literal[
-        "builtin", "rss", "sitemap", "ai_page", "search_query", "ats", "telegram_channel"
+        "builtin",
+        "rss",
+        "sitemap",
+        "ai_page",
+        "html_jsonld",
+        "search_query",
+        "ats",
+        "json_feed",
+        "telegram_channel",
     ] | None = None
     sector: Literal["govt", "private"] | None = None
-    interval_min: int | None = Field(default=None, ge=15, le=1440)
+    interval_min: int | None = Field(default=None, ge=5, le=1440)
     enabled: bool | None = None
     config: dict | None = None
 
@@ -2567,13 +2608,19 @@ def _validate_source_payload(kind: str, raw_url: str, config: dict) -> str:
             except net_guard.UnsafeURL as exc:
                 raise HTTPException(400, str(exc))
         return clean_url
-    if kind == "ats":
-        prov = str(config.get("provider") or "").strip().lower()
-        tok = str(config.get("board_token") or "").strip()
-        if prov not in structured_jobs.ATS_PROVIDERS or not structured_jobs._TOKEN_RE.fullmatch(tok):
+    if kind in ("ats", "json_feed"):
+        prov = str(config.get("provider") or ("json_feed" if kind == "json_feed" else "")).strip().lower()
+        tok = str(config.get("board_token") or config.get("board") or "").strip()
+        validate_fn = getattr(structured_jobs, "validate_ats_token", None)
+        if callable(validate_fn):
+            try:
+                validate_fn(prov, tok)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+        elif prov not in structured_jobs.ATS_PROVIDERS or not structured_jobs._TOKEN_RE.fullmatch(tok):
             raise HTTPException(
                 400,
-                "ATS source requires valid config.provider (greenhouse/lever/ashby/workable) and config.board_token.",
+                f"ATS source requires valid config.provider ({'/'.join(structured_jobs.ATS_PROVIDERS)}) and config.board_token.",
             )
         if clean_url:
             try:
@@ -2682,7 +2729,7 @@ def update_admin_source(name: str, data: SourceUpdate, u=ADMIN, db=DB):
             src.kind = data.kind
         if data.url is not None:
             clean_url = data.url.strip()
-            if target_kind not in ("search_query", "ats", "telegram_channel") or clean_url:
+            if target_kind not in ("search_query", "ats", "json_feed", "telegram_channel") or clean_url:
                 try:
                     clean_url = net_guard.validate_public_url(clean_url)
                 except net_guard.UnsafeURL as exc:
@@ -2691,7 +2738,7 @@ def update_admin_source(name: str, data: SourceUpdate, u=ADMIN, db=DB):
         if data.sector is not None:
             src.sector = data.sector
         if data.config is not None:
-            if target_kind in ("search_query", "ats", "telegram_channel"):
+            if target_kind in ("search_query", "ats", "json_feed", "telegram_channel"):
                 _validate_source_payload(target_kind, src.url or "", target_cfg)
             src.config = data.config
     if data.interval_min is not None:
@@ -2837,6 +2884,225 @@ def admin_vectors_backfill(u=ADMIN, db=DB):
 
     threading.Thread(target=_run_backfill, daemon=True).start()
     return {"ok": True, "started": True, "running": True}
+
+
+class BoardSubmitInput(BaseModel):
+    url: str = Field(min_length=1, max_length=2000)
+    name: str = Field(default="", max_length=100)
+
+
+def _probe_community_board(clean_url: str, custom_name: str) -> dict:
+    """Detect board type and probe live via SSRF-safe client (NO DB connections held)."""
+    det = structured_jobs.detect_board(clean_url)
+    if not det:
+        raise ValueError("Unsupported or invalid career board URL.")
+
+    parts = urlsplit(clean_url)
+    host = (parts.hostname or "").lower().rstrip(".")
+    cfg = dict(det.get("config") or {})
+    kind = str(det.get("kind") or "").strip().lower()
+    if not kind:
+        if cfg.get("provider") or det.get("provider") in structured_jobs.ATS_PROVIDERS:
+            kind = "ats"
+        elif cfg.get("channel"):
+            kind = "telegram_channel"
+        else:
+            kind = "html_jsonld"
+    if kind in ("ats", "json_feed"):
+        if det.get("provider") and "provider" not in cfg:
+            cfg["provider"] = det["provider"]
+        if (det.get("board_token") or det.get("board")) and "board_token" not in cfg:
+            cfg["board_token"] = det.get("board_token") or det.get("board")
+    elif kind == "telegram_channel" and det.get("channel") and "channel" not in cfg:
+        cfg["channel"] = det["channel"]
+
+    target_url = str(det.get("url") or clean_url).strip()
+    target_url = net_guard.validate_public_url(target_url, resolve_dns=False)
+    sector = (
+        "govt"
+        if det.get("sector") == "govt"
+        or host.endswith((".gov.bd", ".teletalk.com.bd"))
+        else "private"
+    )
+    detected_label = str(
+        det.get("detected") or det.get("provider") or cfg.get("provider") or kind
+    ).strip()
+
+    raw_name = custom_name or str(det.get("name") or "").strip() or host
+    source_name = re.sub(r"[/\\\x00-\x1f]+", " ", raw_name).strip()[:100]
+    if len(source_name) < 2:
+        source_name = host[:100] or "Community Board"
+
+    probe_cfg = dict(cfg)
+    src_payload = {
+        "name": source_name,
+        "kind": kind,
+        "url": target_url,
+        "sector": sector,
+        "config": probe_cfg,
+    }
+    with net_guard.new_safe_client(
+        timeout=15.0,
+        user_agent="JobWatchBD/0.3 (community board probe)",
+    ) as client:
+        rows, _warnings = dynamic_sources.fetch_custom_source(client, src_payload)
+
+    probe_cfg.pop("_fetch_meta", None)
+    cur_today = today()
+    cur_ts = now()
+    valid_rows: list[dict] = []
+    for row in rows:
+        if not row or not row.get("deadline") or row["deadline"] < cur_today:
+            continue
+        if row.get("closes") and row["closes"] <= cur_ts:
+            continue
+        verdict = scam_guard.evaluate(
+            row.get("title") or "",
+            row.get("org") or source_name,
+            info=row.get("info") or "",
+            text=row.get("raw_excerpt") or "",
+            url=row.get("url") or target_url,
+            source=source_name,
+            origin_kind="admin_source",
+        )
+        if verdict["blocked"]:
+            continue
+        clean_row = dict(row)
+        clean_row["scam_flags"] = list(
+            dict.fromkeys([*(clean_row.get("scam_flags") or []), *verdict["flags"]])
+        )
+        valid_rows.append(clean_row)
+
+    return {
+        "source_name": source_name,
+        "kind": kind,
+        "url": target_url,
+        "sector": sector,
+        "config": probe_cfg,
+        "detected": detected_label,
+        "rows": valid_rows,
+    }
+
+
+@app.post("/api/boards/submit")
+def submit_community_board(
+    data: BoardSubmitInput, req: Request, bg: BackgroundTasks
+):
+    raw_cookie = req.cookies.get(COOKIE, "")
+    if not raw_cookie:
+        raise HTTPException(401, "Please sign in.")
+    with Session() as rdb:
+        tok = rdb.get(Token, messaging.digest(raw_cookie))
+        if not tok or tok.kind != "session" or tok.expires <= now():
+            raise HTTPException(401, "Please sign in.")
+        u = rdb.get(User, tok.user_id)
+        if not u or not u.active:
+            raise HTTPException(401, "Please sign in.")
+        uid = u.id
+        u_email = u.email
+
+    limit(("board-submit", uid), 5, 86400)
+
+    try:
+        clean_url = net_guard.validate_public_url(data.url.strip(), resolve_dns=False)
+    except net_guard.UnsafeURL as exc:
+        raise HTTPException(400, str(exc))
+
+    custom_name = ""
+    if data.name.strip():
+        custom_name = _validate_source_name(data.name)
+
+    try:
+        probed = _probe_community_board(clean_url, custom_name)
+    except net_guard.UnsafeURL as exc:
+        raise HTTPException(400, str(exc))
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(
+            400, f"Could not find any active open jobs at that URL ({type(exc).__name__})."
+        )
+
+    valid_rows = probed["rows"]
+    if not valid_rows:
+        raise HTTPException(400, "Could not find any active open jobs at that URL.")
+
+    source_name = probed["source_name"]
+    kind = probed["kind"]
+    target_url = probed["url"]
+    sector = probed["sector"]
+    clean_cfg = probed["config"]
+    detected_label = probed["detected"]
+    target_canon = dedup.canonical_url(target_url)
+    submitted_canon = dedup.canonical_url(clean_url)
+    ats_key = (
+        (str(clean_cfg.get("provider") or "").lower(), str(clean_cfg.get("board_token") or "").lower())
+        if kind == "ats" and clean_cfg.get("provider") and clean_cfg.get("board_token")
+        else None
+    )
+
+    unique_count = len({r["id"] for r in valid_rows})
+    new_ids: list[str] = []
+    ingested = 0
+    ts = now()
+
+    with Session.begin() as wdb:
+        if source_name in FEEDS or wdb.get(Source, source_name):
+            raise HTTPException(409, "A job board with that name already exists.")
+        for existing in wdb.scalars(select(Source)):
+            ex_canon = dedup.canonical_url(existing.url or "")
+            if ex_canon and ex_canon in (target_canon, submitted_canon):
+                raise HTTPException(409, "This job board URL is already tracked.")
+            if ats_key and existing.kind == "ats" and isinstance(existing.config, dict):
+                ex_key = (
+                    str(existing.config.get("provider") or "").lower(),
+                    str(existing.config.get("board_token") or "").lower(),
+                )
+                if ex_key == ats_key:
+                    raise HTTPException(409, "This ATS board is already tracked.")
+
+        src = Source(
+            name=source_name,
+            url=target_url,
+            kind=kind,
+            custom=True,
+            enabled=True,
+            sector=sector,
+            interval_min=30,
+            config=clean_cfg,
+            created_by=u_email,
+            count=unique_count,
+            checked=ts,
+            success=ts,
+        )
+        wdb.add(src)
+        for row in valid_rows:
+            job, is_new, _merged = dedup.upsert_canonical_job(wdb, row)
+            if job and is_new:
+                new_ids.append(job.id)
+                ingested += 1
+        wdb.add(
+            Audit(
+                actor=u_email,
+                action=f"Submitted community board {source_name} ({kind}/{detected_label}) · ingested={ingested}",
+            )
+        )
+
+    if new_ids:
+        bg.add_task(_run_post_ingest_matching, new_ids)
+
+    return {
+        "ok": True,
+        "source": {
+            "name": source_name,
+            "kind": kind,
+            "url": target_url,
+            "count": unique_count,
+        },
+        "ingested": ingested,
+        "detected": detected_label,
+    }
+
+
+app.include_router(public_api.router)
 
 
 if (ROOT / "web/dist").is_dir():

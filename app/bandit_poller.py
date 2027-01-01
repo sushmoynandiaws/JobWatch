@@ -22,6 +22,22 @@ def time_bucket(ts: int | None = None) -> str:
     return "bd_evening"
 
 
+def is_fast_source(kind: str, config: dict | None = None) -> bool:
+    """Return True for low-latency JSON/ATS/RSS/Telegram sources eligible for a 3-min floor."""
+    k = (kind or "").strip().lower()
+    if k in ("ats", "telegram_channel", "rss", "json_feed"):
+        return True
+    return str((config or {}).get("provider") or "").strip().lower() == "json_feed"
+
+
+def min_interval_for(base_interval_min: int, *, fast: bool = False) -> int:
+    """Return minimum polling interval in minutes (3m for fast sources, 5..15m otherwise)."""
+    if fast:
+        return 3
+    base = max(5, int(base_interval_min or 60))
+    return max(5, min(15, base // 3))
+
+
 def is_due(
     config: dict | None,
     base_interval_min: int,
@@ -36,8 +52,41 @@ def is_due(
         return ts >= int(bandit["next_due"])
     if not last_checked:
         return True
-    interval_sec = max(5, int(base_interval_min or 60)) * 60
+    interval_sec = max(3, int(base_interval_min or 60)) * 60
     return (ts - int(last_checked)) >= interval_sec
+
+
+def _field(obj, key: str, default=None):
+    return obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
+
+
+def sort_due_sources(
+    sources: list,
+    *,
+    current_ts: int | None = None,
+    limit: int = 4,
+) -> list:
+    """Filter due sources, sort oldest next_due (or checked/0) first, and cap to [:limit]."""
+    ts = current_ts if current_ts is not None else now()
+    due: list[tuple[int, int, object]] = []
+    for idx, src in enumerate(sources or ()):
+        cfg = _field(src, "config") or {}
+        interval = int(_field(src, "interval_min", 60) or 60)
+        checked = _field(src, "checked")
+        if not is_due(cfg, interval, checked, current_ts=ts):
+            continue
+        bandit = cfg.get("_bandit") if isinstance(cfg, dict) else None
+        if isinstance(bandit, dict) and isinstance(bandit.get("next_due"), (int, float)):
+            due_key = int(bandit["next_due"])
+        elif isinstance(checked, (int, float)):
+            due_key = int(checked)
+        else:
+            due_key = 0
+        due.append((due_key, idx, src))
+    due.sort(key=lambda item: (item[0], item[1]))
+    if limit is None:
+        return [item[2] for item in due]
+    return [item[2] for item in due[: max(0, int(limit))]]
 
 
 def record_outcome(
@@ -49,6 +98,8 @@ def record_outcome(
     last_modified: str | None = None,
     not_modified: bool = False,
     current_ts: int | None = None,
+    fast: bool = False,
+    failed: bool = False,
 ) -> dict:
     """Update Beta-Bernoulli bandit state and return a fresh config dict (never mutates in-place)."""
     ts = current_ts if current_ts is not None else now()
@@ -72,8 +123,8 @@ def record_outcome(
     beta = max(0.5, beta * DECAY) + (1.0 - reward)
     buckets[bucket] = [round(alpha, 4), round(beta, 4)]
 
-    base = max(5, int(base_interval_min or 60))
-    min_min = max(5, min(15, base // 3))
+    base = max(3 if fast else 5, int(base_interval_min or 60))
+    min_min = min_interval_for(base, fast=fast)
     max_min = min(180, max(base * 3, 60))
 
     theta = random.betavariate(alpha, beta)
@@ -96,6 +147,12 @@ def record_outcome(
         if last_modified is not None
         else net_guard.sanitize_http_header_value(old_b.get("last_modified"))
     )
+    try:
+        prev_streak = int(old_b.get("_fail_streak") or 0)
+    except (TypeError, ValueError):
+        prev_streak = 0
+    fail_streak = (prev_streak + 1) if failed else 0
+
     new_cfg["_bandit"] = {
         "buckets": buckets,
         "etag": clean_etag,
@@ -103,6 +160,7 @@ def record_outcome(
         "next_due": ts + interval_min * 60,
         "last_new": int(new_jobs),
         "interval_min": interval_min,
+        "_fail_streak": fail_streak,
     }
     return new_cfg
 

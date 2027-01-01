@@ -1,8 +1,10 @@
 """Admin-managed dynamic source adapters: RSS/Atom, Sitemap, AI Career Page, and Search Query."""
 
+import json
 import re
 import xml.etree.ElementTree as ET
 from datetime import date
+from pathlib import Path
 from urllib.parse import parse_qs, urljoin, urlsplit
 from xml.parsers import expat
 
@@ -17,8 +19,10 @@ from . import (
     search_providers,
     structured_jobs,
 )
-from .db import Session
+from .db import Session, Source
 from .sources import date_from_bn, normalize, record, today
+
+BOARD_CATALOG_PATH = Path(__file__).resolve().parent / "boards_catalog.json"
 
 RECOMMENDED_PRESETS = [
     {
@@ -378,6 +382,7 @@ def extract_from_html_page(
     default_org: str = "",
     multi: bool = True,
     origin_kind: str = "admin_source",
+    allow_ai: bool = True,
 ) -> tuple[list[dict], list[str]]:
     """Extract grounded vacancies from HTML: JSON-LD JobPosting first, then hosted AI, then heuristics."""
     # 0. Tier A: Zero-LLM schema.org/JobPosting JSON-LD extraction first
@@ -402,7 +407,7 @@ def extract_from_html_page(
     fallback_org = default_org or source_name
 
     # 1. Hosted AI extraction path with strict verbatim grounding checks
-    if gateway.provider() not in ("off", "local") and len(clean_text) >= 20:
+    if allow_ai and gateway.provider() not in ("off", "local") and len(clean_text) >= 20:
         try:
             extracted = gateway.chat_json(
                 AI_PAGE_SYSTEM,
@@ -977,10 +982,83 @@ def _fetch_telegram_channel(client, name: str, sector: str, config: dict):
     return rows, warnings
 
 
+def fetch_ats(
+    client,
+    name: str,
+    sector: str,
+    config: dict,
+    *,
+    default_provider: str = "",
+) -> tuple[list[dict], list[str]]:
+    """Route any structured_jobs.ATS_PROVIDERS board with conditional ETag/304 tracking."""
+    provider = str(config.get("provider") or default_provider or "").strip().lower()
+    board_token = str(config.get("board_token") or config.get("board") or "").strip()
+    etag, lm = _bandit_headers(config)
+    fetch_meta: dict = {}
+    rows, warns = structured_jobs.fetch_ats_jobs(
+        client,
+        provider,
+        board_token,
+        source_name=name,
+        sector=sector,
+        location_filter=str(
+            config.get("location_filter") or structured_jobs.DEFAULT_LOCATION_FILTER
+        ),
+        etag=etag,
+        last_modified=lm,
+        fetch_meta=fetch_meta,
+    )
+    if fetch_meta:
+        config["_fetch_meta"] = fetch_meta
+    return rows, warns
+
+
+def _filter_custom_rows(
+    rows: list[dict], warnings: list[str], source_name: str
+) -> tuple[list[dict], list[str]]:
+    """Enforce public HTTPS URL validation and scam_guard filtering on all dynamic source rows."""
+    clean_rows: list[dict] = []
+    out_warnings = list(warnings)
+    for row in rows:
+        raw_url = str(row.get("url") or "").strip()
+        if not raw_url:
+            continue
+        try:
+            clean_url = net_guard.validate_public_url(raw_url, resolve_dns=False)
+        except net_guard.UnsafeURL:
+            out_warnings.append(
+                f"Blocked unsafe URL for {str(row.get('title') or '')[:50]}"
+            )
+            continue
+        row["url"] = clean_url
+        verdict = scam_guard.evaluate(
+            str(row.get("title") or ""),
+            str(row.get("org") or ""),
+            info=str(row.get("info") or ""),
+            text=str(row.get("raw_excerpt") or ""),
+            url=clean_url,
+            source=str(row.get("source") or source_name),
+            origin_kind=str(row.get("origin_kind") or "admin_source"),
+        )
+        if verdict["blocked"]:
+            out_warnings.append(
+                f"Blocked suspected scam listing: {str(row.get('title') or '')[:50]}"
+            )
+            continue
+        merged_flags = list(
+            dict.fromkeys([*(row.get("scam_flags") or []), *verdict["flags"]])
+        )
+        row["scam_flags"] = merged_flags
+        if row.get("trust_tier") not in ("official", "social"):
+            row["trust_tier"] = verdict["trust_tier"]
+        clean_rows.append(row)
+    return clean_rows, out_warnings
+
+
 def fetch_custom_source(
     client, source_obj, db=None
 ) -> tuple[list[dict], list[str]]:
-    """Fetch and parse a dynamic source (rss | sitemap | ai_page | search_query | ats | telegram_channel)."""
+    """Fetch and parse a dynamic source (rss | sitemap | ai_page | html_jsonld | search_query | ats | json_feed | telegram_channel)."""
     name = str(_field(source_obj, "name", "Custom Source") or "Custom Source").strip()
     kind = str(_field(source_obj, "kind", "ai_page") or "ai_page").strip().lower()
     url = str(_field(source_obj, "url", "") or "").strip()
@@ -990,10 +1068,10 @@ def fetch_custom_source(
         config = {}
 
     if kind == "rss":
-        return _fetch_rss(client, name, url, sector, config)
-    if kind == "sitemap":
-        return _fetch_sitemap(client, name, url, sector, config)
-    if kind == "ai_page":
+        rows, warns = _fetch_rss(client, name, url, sector, config)
+    elif kind == "sitemap":
+        rows, warns = _fetch_sitemap(client, name, url, sector, config)
+    elif kind in ("ai_page", "html_jsonld"):
         etag, lm = _bandit_headers(config)
         final_url, body, ctype, resp_etag, resp_lm = net_guard.safe_fetch_conditional(
             client, url, etag=etag, last_modified=lm
@@ -1003,36 +1081,100 @@ def fetch_custom_source(
         )
         if ctype == "304":
             return [], []
-        return extract_from_html_page(
-            final_url,
-            body,
+        rows, warns = [], []
+        if kind == "html_jsonld" and (
+            (urlsplit(final_url).hostname or "")
+            .strip()
+            .lower()
+            .rstrip(".")
+            .endswith(".teletalk.com.bd")
+        ):
+            from . import teletalk_harvester
+
+            rows = teletalk_harvester.parse_teletalk_html(body, final_url, name)
+        if not rows:
+            rows, warns = extract_from_html_page(
+                final_url,
+                body,
+                name,
+                sector,
+                default_org=(config.get("org") or "").strip() or name,
+                multi=True,
+                origin_kind="admin_source",
+                allow_ai=(kind == "ai_page"),
+            )
+    elif kind == "search_query":
+        rows, warns = _fetch_search_query(client, name, sector, config, db=db)
+    elif kind in ("ats", "json_feed"):
+        rows, warns = fetch_ats(
+            client,
             name,
             sector,
-            default_org=(config.get("org") or "").strip() or name,
-            multi=True,
-            origin_kind="admin_source",
+            config,
+            default_provider="json_feed" if kind == "json_feed" else "",
         )
-    if kind == "search_query":
-        return _fetch_search_query(client, name, sector, config, db=db)
-    if kind == "ats":
-        etag, lm = _bandit_headers(config)
-        fetch_meta: dict = {}
-        rows, warns = structured_jobs.fetch_ats_jobs(
-            client,
-            str(config.get("provider") or ""),
-            str(config.get("board_token") or ""),
-            source_name=name,
-            sector=sector,
-            location_filter=str(
-                config.get("location_filter") or "bangladesh,dhaka,remote,anywhere"
-            ),
-            etag=etag,
-            last_modified=lm,
-            fetch_meta=fetch_meta,
-        )
-        if fetch_meta:
-            config["_fetch_meta"] = fetch_meta
-        return rows, warns
-    if kind == "telegram_channel":
-        return _fetch_telegram_channel(client, name, sector, config)
-    raise ValueError(f"Unsupported dynamic source kind: {kind}")
+    elif kind == "telegram_channel":
+        rows, warns = _fetch_telegram_channel(client, name, sector, config)
+    else:
+        raise ValueError(f"Unsupported dynamic source kind: {kind}")
+    return _filter_custom_rows(rows, warns, name)
+
+
+def sync_board_catalog(db=None, *, catalog_path: Path | None = None) -> int:
+    """Idempotently seed missing boards from app/boards_catalog.json without altering existing rows."""
+    path = catalog_path or BOARD_CATALOG_PATH
+    if not path.is_file():
+        return 0
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(entries, list):
+        return 0
+
+    def _apply(session) -> int:
+        added = 0
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            kind = str(item.get("kind") or "").strip().lower()
+            if (
+                not name
+                or not kind
+                or "/" in name
+                or "\\" in name
+                or any(ord(ch) < 32 for ch in name)
+            ):
+                continue
+            if session.get(Source, name) is not None:
+                continue
+            raw_sec = str(item.get("sector") or "private").strip().lower()
+            sector = "govt" if raw_sec == "govt" else "private"
+            try:
+                interval_min = max(5, min(1440, int(item.get("interval_min") or 60)))
+            except (TypeError, ValueError):
+                interval_min = 60
+            cfg = dict(item.get("config") or {}) if isinstance(item.get("config"), dict) else {}
+            session.add(
+                Source(
+                    name=name,
+                    kind=kind,
+                    url=str(item.get("url") or "").strip(),
+                    sector=sector,
+                    interval_min=interval_min,
+                    config=cfg,
+                    custom=True,
+                    enabled=True,
+                    created_by="catalog",
+                )
+            )
+            added += 1
+        if added:
+            session.flush()
+        return added
+
+    if db is not None:
+        return _apply(db)
+    with Session.begin() as local_db:
+        return _apply(local_db)

@@ -160,6 +160,26 @@ class Job(Base):
     also_seen_on = Column(JSON, default=list)
     scam_flags = Column(JSON, default=list)
     raw_excerpt = Column(String)
+    work_mode = Column(
+        String, nullable=False, default="", server_default=text("''"), index=True
+    )
+    seniority = Column(
+        String, nullable=False, default="", server_default=text("''"), index=True
+    )
+    salary_text = Column(
+        String, nullable=False, default="", server_default=text("''")
+    )
+    liveness = Column(
+        String,
+        nullable=False,
+        default="active",
+        server_default=text("'active'"),
+        index=True,
+    )
+    last_verified = Column(Integer)
+    repost_count = Column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
     analysis = relationship(
         "Analysis", uselist=False, lazy="selectin", cascade="all, delete-orphan"
     )
@@ -601,6 +621,12 @@ def migrate(bind=None):
             ("also_seen_on", f"{json_type} DEFAULT '[]'"),
             ("scam_flags", f"{json_type} DEFAULT '[]'"),
             ("raw_excerpt", "VARCHAR"),
+            ("work_mode", "VARCHAR NOT NULL DEFAULT ''"),
+            ("seniority", "VARCHAR NOT NULL DEFAULT ''"),
+            ("salary_text", "VARCHAR NOT NULL DEFAULT ''"),
+            ("liveness", "VARCHAR NOT NULL DEFAULT 'active'"),
+            ("last_verified", "INTEGER"),
+            ("repost_count", "INTEGER NOT NULL DEFAULT 0"),
         ],
         "saved": [
             ("status", "VARCHAR NOT NULL DEFAULT 'saved'"),
@@ -636,14 +662,43 @@ def migrate(bind=None):
             conn.execute(
                 text("CREATE INDEX IF NOT EXISTS ix_jobs_owner_id ON jobs (owner_id)")
             )
+            conn.execute(
+                text("CREATE INDEX IF NOT EXISTS ix_jobs_work_mode ON jobs (work_mode)")
+            )
+            conn.execute(
+                text("CREATE INDEX IF NOT EXISTS ix_jobs_seniority ON jobs (seniority)")
+            )
+            conn.execute(
+                text("CREATE INDEX IF NOT EXISTS ix_jobs_liveness ON jobs (liveness)")
+            )
         if "saved" in added and "updated" in added["saved"]:
             conn.execute(
                 text("UPDATE saved SET updated = :ts WHERE updated IS NULL"),
                 {"ts": now()},
             )
     if not is_sqlite:
+        if "jobs" in existing_tables:
+            _ensure_pg_fts(target)
         _ensure_pgvector(target)
     return added
+
+
+def _ensure_pg_fts(target) -> bool:
+    """Create PostgreSQL GIN full-text index on jobs idempotently."""
+    if target.dialect.name != "postgresql":
+        return False
+    try:
+        with target.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_jobs_fts ON jobs USING gin ("
+                    "to_tsvector('simple', coalesce(title,'') || ' ' || coalesce(org,'') || "
+                    "' ' || coalesce(location,'') || ' ' || coalesce(info,'')))"
+                )
+            )
+        return True
+    except Exception:  # noqa: BLE001 - degrade gracefully if DDL is restricted
+        return False
 
 
 def init(bind=None):
@@ -651,6 +706,7 @@ def init(bind=None):
     added = migrate(target)
     Base.metadata.create_all(target)
     if target.dialect.name == "postgresql":
+        _ensure_pg_fts(target)
         _ensure_pgvector(target)
     session_factory = (
         Session if bind is None else sessionmaker(target, expire_on_commit=False)

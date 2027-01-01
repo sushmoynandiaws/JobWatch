@@ -1,3 +1,4 @@
+import inspect as _inspect
 import logging
 import os
 import threading
@@ -14,11 +15,36 @@ from .sources import DH, FEEDS, LIVE, normalize, today
 
 log = logging.getLogger("jobwatch")
 MINUTES = max(15, int(os.getenv("SYNC_MINUTES", "30")))
+FAST_BUILTIN_NAMES = ("BD Govt Job", "BITAC · Teletalk")
 sync_lock = threading.Lock()
 custom_sync_lock = threading.Lock()
 run_now = threading.Event()
 read_documents = threading.Event()
 matching_lock = threading.Lock()
+_catalog_bootstrapped = False
+_catalog_lock = threading.Lock()
+
+
+def bootstrap_live_engine() -> None:
+    """Run one-time non-fatal facet backfill and declarative board catalog sync."""
+    global _catalog_bootstrapped
+    with _catalog_lock:
+        if _catalog_bootstrapped:
+            return
+        _catalog_bootstrapped = True
+    from . import dynamic_sources, facets
+
+    try:
+        facets.backfill_facets()
+    except Exception as exc:  # noqa: BLE001 - non-fatal startup backfill
+        log.warning("Facet backfill failed: %s", type(exc).__name__)
+    sync_catalog = getattr(dynamic_sources, "sync_board_catalog", None)
+    if callable(sync_catalog):
+        try:
+            with Session.begin() as db:
+                sync_catalog(db)
+        except Exception as exc:  # noqa: BLE001 - non-fatal catalog sync
+            log.warning("Board catalog sync failed: %s", type(exc).__name__)
 
 
 def open_jobs(db, user_id=None):
@@ -32,6 +58,7 @@ def open_jobs(db, user_id=None):
             select(Job)
             .where(
                 scope_cond,
+                Job.liveness != "dead",
                 Job.deadline >= today(),
                 or_(Job.closes.is_(None), Job.closes > now()),
             )
@@ -139,7 +166,7 @@ def deadline_changed(db, job, old):
 
 
 def save_rows(db, rows):
-    from . import live_bus, scam_guard
+    from . import facets, live_bus, scam_guard
 
     fresh = []
     for row in rows:
@@ -150,20 +177,46 @@ def save_rows(db, rows):
                 source=data.get("source", ""),
                 origin_kind=data.get("origin_kind", "feed"),
             )
+        extracted_facets = facets.extract_facets(
+            data.get("title") or "",
+            info=data.get("info") or "",
+            location=data.get("location") or "",
+            raw_text=data.get("raw_excerpt") or "",
+        )
         j = db.get(Job, data["id"])
         if not j:
             if data["deadline"] < today() or (
                 data.get("closes") and data["closes"] <= now()
             ):
                 continue
-            j = Job(**data)
+            for fk in ("work_mode", "seniority", "salary_text"):
+                if not data.get(fk):
+                    data[fk] = extracted_facets.get(fk, "")
+            j = Job(**{k: v for k, v in data.items() if hasattr(Job, k)})
             db.add(j)
             fresh.append(j)
         else:
             old = (j.deadline, j.closes)
+            old_day = j.deadline
             for k, v in data.items():
-                setattr(j, k, v)
-            j.last_seen = now()
+                if k in ("work_mode", "seniority", "salary_text") and not v:
+                    continue
+                if hasattr(Job, k):
+                    setattr(j, k, v)
+            for fk in ("work_mode", "seniority", "salary_text"):
+                val = (data.get(fk) or extracted_facets.get(fk) or "").strip()
+                if not getattr(j, fk, "") and val:
+                    setattr(j, fk, val)
+            cur_ts = now()
+            if (
+                old_day
+                and j.deadline
+                and j.deadline > old_day
+                and j.first_seen
+                and (cur_ts - int(j.first_seen)) > 14 * 86400
+            ):
+                j.repost_count = int(j.repost_count or 0) + 1
+            j.last_seen = cur_ts
             if old != (j.deadline, j.closes):
                 deadline_changed(db, j, old)
     db.flush()
@@ -172,8 +225,39 @@ def save_rows(db, rows):
     return fresh
 
 
-def sync_custom_sources(stop=None, *, trigger_match: bool = True) -> list[str]:
-    """Poll due admin custom sources using the ML bandit scheduler and ETag/304 support."""
+def _is_fast_source(bandit_poller, src) -> bool:
+    fn = getattr(bandit_poller, "is_fast_source", None)
+    if callable(fn):
+        return bool(fn(src.kind, src.config))
+    return src.kind in ("ats", "rss", "telegram_channel")
+
+
+def _select_due_sources(
+    bandit_poller, due_candidates: list, max_per_tick: int | None
+) -> list:
+    if not due_candidates:
+        return []
+    sort_fn = getattr(bandit_poller, "sort_due_sources", None)
+    if callable(sort_fn):
+        lim = len(due_candidates) if max_per_tick is None else max(1, int(max_per_tick))
+        return list(sort_fn(due_candidates, limit=lim))
+
+    def _due_key(s):
+        b = (s.config or {}).get("_bandit") if isinstance(s.config, dict) else None
+        if isinstance(b, dict) and isinstance(b.get("next_due"), (int, float)):
+            return int(b["next_due"])
+        return int(s.checked or 0)
+
+    ordered = sorted(due_candidates, key=_due_key)
+    if max_per_tick is None:
+        return ordered
+    return ordered[: max(1, int(max_per_tick))]
+
+
+def sync_custom_sources(
+    stop=None, *, trigger_match: bool = True, max_per_tick: int | None = 4
+) -> list[str]:
+    """Poll a rolling micro-batch of due custom sources with ML bandit & ETag/304 support."""
     from . import bandit_poller, dynamic_sources, net_guard, vector_rag
     from . import dedup as canonical_dedup
 
@@ -191,17 +275,29 @@ def sync_custom_sources(stop=None, *, trigger_match: bool = True) -> list[str]:
             )
         if not custom_sources:
             return []
+        due_candidates = []
+        for src in custom_sources:
+            is_fast = _is_fast_source(bandit_poller, src)
+            base_interval = max(3 if is_fast else 15, int(src.interval_min or 60))
+            if bandit_poller.is_due(src.config, base_interval, src.checked):
+                due_candidates.append(src)
+        selected = _select_due_sources(bandit_poller, due_candidates, max_per_tick)
+        if not selected:
+            return []
+
+        rec_params = _inspect.signature(bandit_poller.record_outcome).parameters
+        supports_fast = "fast" in rec_params
+        supports_failed = "failed" in rec_params
         with net_guard.new_safe_client(
             timeout=15.0,
             user_agent="JobWatchBD/0.3 (dynamic source sync)",
         ) as safe_client:
-            for src in custom_sources:
+            for src in selected:
                 if stop and stop.is_set():
                     return all_new_ids
-                base_interval = max(15, int(src.interval_min or 60))
-                if not bandit_poller.is_due(src.config, base_interval, src.checked):
-                    continue
-                rows, error = [], None
+                is_fast = _is_fast_source(bandit_poller, src)
+                base_interval = max(3 if is_fast else 15, int(src.interval_min or 60))
+                rows, error, failed = [], None, False
                 cfg_copy = dict(src.config or {})
                 src_payload = {
                     "name": src.name,
@@ -228,6 +324,7 @@ def sync_custom_sources(stop=None, *, trigger_match: bool = True) -> list[str]:
                 except Exception as exc:  # noqa: BLE001 - isolate each custom source
                     cfg_copy.pop("_fetch_meta", None)
                     error = type(exc).__name__
+                    failed = True
 
                 src_new_ids: list[str] = []
                 with Session.begin() as db:
@@ -246,15 +343,24 @@ def sync_custom_sources(stop=None, *, trigger_match: bool = True) -> list[str]:
                             row_src.count = len({r["id"] for r in rows})
                         if not error:
                             row_src.success = ts
-                        row_src.config = bandit_poller.record_outcome(
-                            cfg_copy,
-                            new_jobs=len(src_new_ids),
-                            base_interval_min=base_interval,
-                            etag=fetch_meta.get("etag"),
-                            last_modified=fetch_meta.get("last_modified"),
-                            not_modified=not_modified,
-                            current_ts=ts,
+                        rec_kwargs = {
+                            "new_jobs": len(src_new_ids),
+                            "base_interval_min": base_interval,
+                            "etag": fetch_meta.get("etag"),
+                            "last_modified": fetch_meta.get("last_modified"),
+                            "not_modified": not_modified,
+                            "current_ts": ts,
+                        }
+                        if supports_fast:
+                            rec_kwargs["fast"] = is_fast
+                        if supports_failed:
+                            rec_kwargs["failed"] = failed
+                        new_cfg = bandit_poller.record_outcome(
+                            cfg_copy, **rec_kwargs
                         )
+                        row_src.config = new_cfg
+                        if int((new_cfg.get("_bandit") or {}).get("_fail_streak") or 0) >= 10:
+                            row_src.enabled = False
                 all_new_ids.extend(src_new_ids)
         if all_new_ids and trigger_match:
             match_all()
@@ -264,9 +370,77 @@ def sync_custom_sources(stop=None, *, trigger_match: bool = True) -> list[str]:
         custom_sync_lock.release()
 
 
+def sync_fast_builtins(stop=None) -> list[str]:
+    """Refresh fast high-velocity built-in BD feeds without blocking full 30-min sync."""
+    from . import vector_rag
+
+    if not sync_lock.acquire(blocking=False):
+        return []
+    try:
+        with Session() as db:
+            disabled_builtin = set(
+                db.scalars(
+                    select(Source.name).where(
+                        Source.custom.is_(False), Source.enabled.is_(False)
+                    )
+                )
+            )
+        gathered: dict[str, dict] = {}
+        with httpx.Client(
+            headers={"User-Agent": "JobWatchBD/0.3 (fast-lane builtin sync)"},
+            timeout=15,
+        ) as client:
+            for name in FAST_BUILTIN_NAMES:
+                if stop and stop.is_set():
+                    return []
+                if name in disabled_builtin or name not in FEEDS:
+                    continue
+                url, fetch = FEEDS[name]
+                rows, error = [], None
+                try:
+                    rows.extend(fetch(client, url))
+                    if not rows:
+                        error = "No readable vacancies"
+                except Exception as exc:  # noqa: BLE001 - isolate fast-lane failures
+                    error = (
+                        f"HTTP {exc.response.status_code}"
+                        if isinstance(exc, httpx.HTTPStatusError)
+                        else type(exc).__name__
+                    )
+                with Session.begin() as db:
+                    source = db.get(Source, name) or Source(
+                        name=name,
+                        url=url,
+                        kind="builtin",
+                        custom=False,
+                        sector="govt",
+                    )
+                    source.checked, source.error = now(), error
+                    if not error or rows:
+                        source.count = len({r["id"] for r in rows})
+                    if not error:
+                        source.success = now()
+                    db.add(source)
+                for row in rows:
+                    gathered[row["id"]] = row
+
+        if not gathered:
+            return []
+        with Session.begin() as db:
+            fresh = save_rows(db, list(gathered.values()))
+            fresh_ids = [j.id for j in fresh]
+        if fresh_ids:
+            match_all()
+            vector_rag.reverse_match_many(fresh_ids)
+        return fresh_ids
+    finally:
+        sync_lock.release()
+
+
 def sync(stop=None):
     from . import vector_rag
 
+    bootstrap_live_engine()
     if not sync_lock.acquire(blocking=False):
         return
     try:
@@ -391,6 +565,7 @@ def match_all():
                     .where(
                         Job.scope == "personal",
                         Job.owner_id == user.id,
+                        Job.liveness != "dead",
                         Job.deadline >= today(),
                         or_(Job.closes.is_(None), Job.closes > now()),
                     )
@@ -464,6 +639,7 @@ def loop(stop, task):
     from . import agent_scout, companion, radar
 
     offset = 0
+    custom_tick = 0
     while not stop.is_set():
         try:
             if task == "sync":
@@ -481,6 +657,9 @@ def loop(stop, task):
                 deliver()
             elif task == "custom_sources":
                 sync_custom_sources(stop)
+                custom_tick += 1
+                if custom_tick % 5 == 0 and not stop.is_set():
+                    sync_fast_builtins(stop)
             elif task == "scout":
                 agent_scout.run_due_watches(stop)
             elif task == "radar":
@@ -493,9 +672,7 @@ def loop(stop, task):
             log.error("%s worker %s", task, type(exc).__name__)
         if task == "sync":
             run_now.wait(MINUTES * 60)
-        elif task == "custom_sources":
-            stop.wait(300)
-        elif task == "scout":
+        elif task in ("custom_sources", "scout"):
             stop.wait(60)
         elif task == "radar":
             stop.wait(120)

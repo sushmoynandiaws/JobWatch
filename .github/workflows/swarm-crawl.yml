@@ -1,0 +1,91 @@
+name: Swarm Job Crawler
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      group:
+        description: "Crawler group to run"
+        required: true
+        default: "ats,remote"
+        type: choice
+        options:
+          - ats,remote
+          - ats
+          - remote
+          - teletalk
+          - liveness
+          - teletalk,liveness
+          - all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swarm-crawl
+  cancel-in-progress: false
+
+jobs:
+  crawl:
+    name: Run-Once Swarm Crawl
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Check DATABASE_URL secret
+        id: guard
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "DATABASE_URL secret not configured; skipping."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.guard.outputs.configured == 'true'
+
+      - name: Set up uv
+        if: steps.guard.outputs.configured == 'true'
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.6"
+          enable-cache: true
+
+      - name: Set up Python 3.13
+        if: steps.guard.outputs.configured == 'true'
+        run: uv python install 3.13
+
+      - name: Install locked dependencies
+        if: steps.guard.outputs.configured == 'true'
+        run: uv sync --frozen --no-dev
+
+      - name: Execute swarm crawler pass
+        if: steps.guard.outputs.configured == 'true'
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          JOB_AI_PROVIDER: ${{ secrets.JOB_AI_PROVIDER }}
+          JOB_AI_URL: ${{ secrets.JOB_AI_URL }}
+          JOB_AI_KEY: ${{ secrets.JOB_AI_KEY }}
+          JOB_EMBED_URL: ${{ secrets.JOB_EMBED_URL }}
+          JOB_EMBED_MODEL: ${{ secrets.JOB_EMBED_MODEL }}
+          CF_AIG_TOKEN: ${{ secrets.CF_AIG_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
+          INPUT_GROUP: ${{ inputs.group }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "DATABASE_URL secret not configured; skipping."
+            exit 0
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_GROUP" ]; then
+            GROUP="$INPUT_GROUP"
+          elif [ "$EVENT_SCHEDULE" = "0 2 * * *" ]; then
+            GROUP="teletalk,liveness"
+          else
+            GROUP="ats,remote"
+          fi
+          uv run --no-sync python -m app.crawler_cli --group "$GROUP" --max-boards 40 --workers 6

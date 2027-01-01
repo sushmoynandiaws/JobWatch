@@ -48,12 +48,15 @@ import {
   SAVED_STATUSES,
   savedStatusLabel,
   scamFlagLabel,
+  semanticSearch,
   showNotice,
   subjectLabel,
   toBnDigits,
   type LiveSearchResult,
   type SavedMeta,
   type SavedStatus,
+  type SavedStatusPayload,
+  type SemanticSearchHit,
   type State,
   type Job,
   type Translate,
@@ -64,6 +67,7 @@ import {
   Channels,
   ClipperSection,
   CoverLetterSection,
+  EligibilityQaSection,
   EmployerPostForm,
   Modal,
   Preferences,
@@ -225,14 +229,28 @@ function SavedPipelineDetail({
   meta?: SavedMeta;
   t: Translate;
   busy: boolean;
-  onSave: (status: SavedStatus, note: string) => Promise<void>;
+  onSave: (payload: SavedStatusPayload) => Promise<void>;
 }) {
   const [status, setStatus] = useState<SavedStatus>(meta?.status || "saved");
   const [note, setNote] = useState(meta?.note || "");
+  const [examDate, setExamDate] = useState(meta?.exam_date || "");
+  const [rollNo, setRollNo] = useState(meta?.roll_no || "");
   useEffect(() => {
     setStatus(meta?.status || "saved");
     setNote(meta?.note || "");
-  }, [jobId, meta?.status, meta?.note]);
+    setExamDate(meta?.exam_date || "");
+    setRollNo(meta?.roll_no || "");
+  }, [jobId, meta?.status, meta?.note, meta?.exam_date, meta?.roll_no]);
+  const dirty =
+    note !== (meta?.note || "") ||
+    examDate !== (meta?.exam_date || "") ||
+    rollNo !== (meta?.roll_no || "");
+  const buildPayload = (nextStatus: SavedStatus): SavedStatusPayload => ({
+    status: nextStatus,
+    note,
+    exam_date: examDate,
+    roll_no: rollNo.trim(),
+  });
   return (
     <div className="subsection">
       <div className="line flush">
@@ -245,7 +263,7 @@ function SavedPipelineDetail({
           onChange={(e) => {
             const nextStatus = e.target.value as SavedStatus;
             setStatus(nextStatus);
-            void onSave(nextStatus, note);
+            void onSave(buildPayload(nextStatus));
           }}
         >
           {SAVED_STATUSES.map((st) => (
@@ -255,23 +273,58 @@ function SavedPipelineDetail({
           ))}
         </select>
       </div>
+      <div className="cols">
+        <label>
+          {t("পরীক্ষার তারিখ", "Exam date")}
+          <input
+            type="date"
+            aria-label={t("পরীক্ষার তারিখ", "Exam date")}
+            value={examDate}
+            disabled={busy}
+            onChange={(e) => setExamDate(e.target.value)}
+          />
+        </label>
+        <label>
+          {t("রোল / অ্যাডমিট নোট", "Roll / Admit note")}
+          <input
+            type="text"
+            maxLength={80}
+            aria-label={t("রোল / অ্যাডমিট নোট", "Roll / Admit note")}
+            value={rollNo}
+            disabled={busy}
+            onChange={(e) => setRollNo(e.target.value)}
+            placeholder={t(
+              "যেমন: রোল ১২৩৪৫, ঢাকা কলেজ",
+              "e.g. Roll 12345, Dhaka College",
+            )}
+          />
+        </label>
+      </div>
+      <small>
+        {t(
+          "পরীক্ষার ১ দিন আগে Telegram/Push রিমাইন্ডার যাবে",
+          "Auto Telegram/Push reminder 1 day before exam",
+        )}
+      </small>
       <div className="noterow">
         <input
           aria-label={t("ব্যক্তিগত নোট", "Personal note")}
           maxLength={240}
           value={note}
+          disabled={busy}
           onChange={(e) => setNote(e.target.value)}
           placeholder={t(
-            "ব্যক্তিগত নোট (যেমন: কাগজপত্র তৈরি, পরীক্ষার তারিখ)",
-            "Personal note (e.g. docs ready, exam date)",
+            "ব্যক্তিগত নোট (যেমন: কাগজপত্র তৈরি, সিলেবাস)",
+            "Personal note (e.g. docs ready, syllabus)",
           )}
         />
         <button
           type="button"
-          disabled={busy || note === (meta?.note || "")}
-          onClick={() => void onSave(status, note)}
+          className="soft"
+          disabled={busy || !dirty}
+          onClick={() => void onSave(buildPayload(status))}
         >
-          {t("নোট সেভ", "Save note")}
+          {t("সেভ করুন", "Save")}
         </button>
       </div>
     </div>
@@ -403,6 +456,8 @@ function App() {
     [pending, next] = useState<Panel>("");
   const [q, query] = useState(""),
     [sector, filter] = useState("all"),
+    [savedStage, setSavedStage] = useState<"all" | SavedStatus>("all"),
+    [semHits, setSemHits] = useState<SemanticSearchHit[]>([]),
     [page, paginate] = useState(1),
     [sort, order] = useState("new");
   const [toast, tell] = useState(""),
@@ -502,6 +557,7 @@ function App() {
       open("");
       query("");
       filter("all");
+      setSavedStage("all");
       paginate(1);
     };
     const message = (e: MessageEvent) => {
@@ -558,11 +614,42 @@ function App() {
     document.documentElement.lang = bn ? "bn" : "en";
     localStorage.setItem("lang", bn ? "bn" : "en");
   }, [bn]);
+  const vectorRagOn = Boolean(s?.config.vector_rag);
+  const currentTab = s
+    ? ["saved", "inbox", "reminders", "matches"].includes(tab) && s.user
+      ? tab
+      : tab === "admin" && s.user?.admin
+        ? "admin"
+        : "explore"
+    : "explore";
   useEffect(() => {
     setLiveResult(null);
     setLiveErr("");
     setLiveNewJobs(0);
   }, [q]);
+  useEffect(() => {
+    const clean = q.trim();
+    if (currentTab !== "explore" || clean.length < 3 || !vectorRagOn) {
+      setSemHits([]);
+      return;
+    }
+    const ac = new AbortController();
+    const tid = window.setTimeout(() => {
+      semanticSearch(clean, sector, ac.signal)
+        .then((res) => {
+          if (!ac.signal.aborted) {
+            setSemHits(res.enabled && Array.isArray(res.hits) ? res.hits : []);
+          }
+        })
+        .catch(() => {
+          if (!ac.signal.aborted) setSemHits([]);
+        });
+    }, 350);
+    return () => {
+      clearTimeout(tid);
+      ac.abort();
+    };
+  }, [currentTab, q, sector, vectorRagOn]);
   useEffect(() => {
     if (!s || !sharedCapture || shareHandled.current) return;
     shareHandled.current = true;
@@ -642,22 +729,28 @@ function App() {
     hasProfile = !!user?.profile.subjects,
     notes = s.notices || [],
     unread = notes.filter((n) => !n.seen).length;
-  const current =
-    ["saved", "inbox", "reminders", "matches"].includes(tab) && user
-      ? tab
-      : tab === "admin" && user?.admin
-        ? "admin"
-        : "explore";
+  const current = currentTab;
   const selected = s.jobs.find((j) => j.id === chosen?.id) || chosen;
+  const openJobs = s.jobs.filter((j) => !j.expired);
+  const savedJobs = s.jobs.filter((j) => s.saved?.includes(j.id));
   const upcoming = s.reminders?.filter((r) => r.status === "pending") || [],
-    matched = s.jobs.filter((j) => j.reasons.length && !j.blocked.length);
+    matched = openJobs.filter((j) => j.reasons.length && !j.blocked.length);
+  const stageCounts: Record<string, number> = { all: savedJobs.length };
+  for (const j of savedJobs) {
+    const st = s.saved_meta?.[j.id]?.status || "saved";
+    stageCounts[st] = (stageCounts[st] || 0) + 1;
+  }
   const all =
     current === "saved"
-      ? s.jobs.filter((j) => s.saved?.includes(j.id))
+      ? savedStage === "all"
+        ? savedJobs
+        : savedJobs.filter(
+            (j) => (s.saved_meta?.[j.id]?.status || "saved") === savedStage,
+          )
       : current === "matches"
         ? matched
-        : s.jobs;
-  const showing = all.filter(
+        : openJobs;
+  const literal = all.filter(
     (j) =>
       (sector === "all" || j.sector === sector) &&
       [
@@ -673,7 +766,7 @@ function App() {
         .normalize()
         .includes(q.trim().toLowerCase().normalize()),
   );
-  showing.sort((a, b) =>
+  literal.sort((a, b) =>
     sort === "soon"
       ? a.deadline.localeCompare(b.deadline)
       : sort === "score" && current === "matches"
@@ -687,6 +780,22 @@ function App() {
           Number(!!b.grade) - Number(!!a.grade) ||
           a.title.localeCompare(b.title),
   );
+  const semScores = new Map<string, number>();
+  const semanticOnly: Job[] = [];
+  if (current === "explore" && q.trim().length >= 3 && semHits.length > 0) {
+    const literalIds = new Set(literal.map((j) => j.id));
+    const openById = new Map(openJobs.map((j) => [j.id, j]));
+    for (const hit of semHits) {
+      if (literalIds.has(hit.job_id) || semScores.has(hit.job_id)) continue;
+      const found = openById.get(hit.job_id);
+      if (!found || found.expired) continue;
+      if (sector !== "all" && found.sector !== sector) continue;
+      semScores.set(found.id, hit.score);
+      semanticOnly.push(found);
+    }
+  }
+  const showing =
+    semanticOnly.length > 0 ? [...literal, ...semanticOnly] : literal;
   const pages = Math.max(1, Math.ceil(showing.length / 12)),
     index = Math.min(page, pages);
   const checked = Math.max(...s.sources.map((x) => x.success || 0), 0);
@@ -717,18 +826,20 @@ function App() {
     user ? void update("save/" + j.id, "POST") : requireAuth("detail");
   const updateSavedStatus = async (
     jobId: string,
-    status: SavedStatus,
-    note?: string,
+    payload: SavedStatusPayload,
   ) => {
-    const body = note !== undefined ? { status, note } : { status };
-    const message =
-      status === "applied" || status === "dismissed"
+    const message = payload.exam_date
+      ? t(
+          "আবেদনের ধাপ ও পরীক্ষার তারিখ সেভ হয়েছে",
+          "Pipeline & exam reminder updated",
+        )
+      : payload.status === "applied" || payload.status === "dismissed"
         ? t(
             "আবেদনের ধাপ আপডেট হয়েছে — স্বয়ংক্রিয় রিমাইন্ডার বন্ধ হয়েছে",
             "Status updated — auto-reminders cleared",
           )
         : t("আবেদনের ধাপ আপডেট হয়েছে", "Application status updated");
-    await update("saved/" + jobId, "PUT", body, message);
+    await update("saved/" + jobId, "PUT", payload, message);
   };
   const deletePersonalJob = async (j: Job) => {
     if (
@@ -804,6 +915,9 @@ function App() {
               {t("স্বয়ংক্রিয়", "Auto")}
               {r.nudge_stage ? " · " + r.nudge_stage : ""}
             </span>
+          )}
+          {r.origin === "exam" && (
+            <span className="tag examchip">{t("পরীক্ষা", "Exam")}</span>
           )}
         </div>
       </div>
@@ -896,7 +1010,7 @@ function App() {
         </div>
       )}
       {current === "admin" ? (
-        <Admin state={s} update={update} t={t} />
+        <Admin state={s} update={update} t={t} flash={flash} />
       ) : (
         <>
           {["explore", "matches", "saved"].includes(current) && (
@@ -906,7 +1020,7 @@ function App() {
                   <i />
                   {s.syncing
                     ? t("উৎস যাচাই চলছে", "Checking sources")
-                    : s.jobs.length + t("টি খোলা পদ", " open positions")}{" "}
+                    : openJobs.length + t("টি খোলা পদ", " open positions")}{" "}
                   <span>·</span> {s.sources.length + t("টি ফিড", " feeds")}{" "}
                   <ChevronRight />
                 </button>
@@ -1123,6 +1237,50 @@ function App() {
                       </label>
                     </div>
                   </div>
+                  {current === "saved" && savedJobs.length > 0 && (
+                    <div
+                      className="stagebar"
+                      role="group"
+                      aria-label={t("আবেদনের ধাপ ফিল্টার", "Filter by stage")}
+                    >
+                      {(
+                        [
+                          "all",
+                          "saved",
+                          "preparing",
+                          "applied",
+                          "exam",
+                          "interview",
+                          "offer",
+                          ...(stageCounts.dismissed || savedStage === "dismissed"
+                            ? ["dismissed"]
+                            : []),
+                        ] as ("all" | SavedStatus)[]
+                      ).map((st) => {
+                        const count = stageCounts[st] || 0;
+                        const label =
+                          st === "all"
+                            ? t("সব", "All")
+                            : savedStatusLabel(st, t);
+                        return (
+                          <button
+                            key={st}
+                            type="button"
+                            aria-pressed={savedStage === st}
+                            onClick={() => {
+                              setSavedStage(st);
+                              paginate(1);
+                            }}
+                          >
+                            {label}
+                            <span>
+                              {t(toBnDigits(count), String(count))}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                   {current === "explore" &&
                     user &&
                     q.trim().length >= 2 &&
@@ -1229,8 +1387,10 @@ function App() {
                       ))}
                     {showing.slice(12 * (index - 1), 12 * index).map((j) => {
                       const kept = s.saved?.includes(j.id);
+                      const savedMeta = s.saved_meta?.[j.id];
                       const savedStatus: SavedStatus =
-                        s.saved_meta?.[j.id]?.status || "saved";
+                        savedMeta?.status || "saved";
+                      const semScore = semScores.get(j.id);
                       return (
                         <article key={j.id} className="job">
                           <div className={"stamp " + j.sector}>
@@ -1250,6 +1410,20 @@ function App() {
                                   ? t("সরকারি", "Government")
                                   : t("বেসরকারি", "Non-govt")}
                               </span>
+                              {j.expired && (
+                                <span className="tag paused">
+                                  {t("আবেদন শেষ", "Closed")}
+                                </span>
+                              )}
+                              {typeof semScore === "number" && (
+                                <span className="tag scout">
+                                  <Sparkles />
+                                  {t(
+                                    `AI মিল · ${toBnDigits(Math.round(semScore))}%`,
+                                    `AI match · ${Math.round(semScore)}%`,
+                                  )}
+                                </span>
+                              )}
                               {current === "matches" &&
                                 typeof j.score === "number" &&
                                 j.score > 0 && (
@@ -1326,11 +1500,9 @@ function App() {
                                     value={savedStatus}
                                     disabled={busy}
                                     onChange={(e) =>
-                                      void updateSavedStatus(
-                                        j.id,
-                                        e.target.value as SavedStatus,
-                                        s.saved_meta?.[j.id]?.note,
-                                      )
+                                      void updateSavedStatus(j.id, {
+                                        status: e.target.value as SavedStatus,
+                                      })
                                     }
                                   >
                                     {SAVED_STATUSES.map((st) => (
@@ -1340,6 +1512,16 @@ function App() {
                                     ))}
                                   </select>
                                 </label>
+                                {savedMeta?.exam_date && (
+                                  <span className="tag examchip">
+                                    <CalendarClock />
+                                    {t("পরীক্ষা: ", "Exam: ")}
+                                    {dateLabel(savedMeta.exam_date)}
+                                    {savedMeta.roll_no
+                                      ? " · " + savedMeta.roll_no
+                                      : ""}
+                                  </span>
+                                )}
                               </div>
                             )}
                           </div>
@@ -1358,10 +1540,11 @@ function App() {
                             <button
                               className="icon"
                               aria-label="Set reminder"
+                              disabled={Boolean(j.expired)}
                               aria-pressed={upcoming.some(
                                 (r) => r.job_id === j.id,
                               )}
-                              onClick={() => remind(j)}
+                              onClick={() => !j.expired && remind(j)}
                             >
                               <CalendarClock />
                             </button>
@@ -1603,6 +1786,11 @@ function App() {
             <div className="form">
               <div className="meta">
                 <span className="green">{selected.source}</span>
+                {selected.expired && (
+                  <span className="tag paused">
+                    {t("আবেদন শেষ", "Closed")}
+                  </span>
+                )}
                 {typeof selected.score === "number" && selected.score > 0 && (
                   <span className="tag official">
                     {t(
@@ -1762,7 +1950,10 @@ function App() {
                     ? t("সেভ করা", "Saved")
                     : t("সেভ করুন", "Save job")}
                 </button>
-                <button onClick={() => remind(selected)}>
+                <button
+                  disabled={Boolean(selected.expired)}
+                  onClick={() => !selected.expired && remind(selected)}
+                >
                   <CalendarClock />
                   {t("রিমাইন্ডার", "Remind me")}
                 </button>
@@ -1786,6 +1977,13 @@ function App() {
                   .ics
                 </button>
               </div>
+              {user && (
+                <EligibilityQaSection
+                  jobId={selected.id}
+                  lang={bn ? "bn" : "en"}
+                  t={t}
+                />
+              )}
               {user && <CoverLetterSection jobId={selected.id} t={t} />}
               {user && s.saved?.includes(selected.id) && (
                 <SavedPipelineDetail
@@ -1793,7 +1991,7 @@ function App() {
                   meta={s.saved_meta?.[selected.id]}
                   t={t}
                   busy={busy}
-                  onSave={(st, note) => updateSavedStatus(selected.id, st, note)}
+                  onSave={(payload) => updateSavedStatus(selected.id, payload)}
                 />
               )}
               {selected.scope === "personal" && (
@@ -1825,15 +2023,15 @@ function App() {
               <section className="evidence">
                 <strong>{t("বিজ্ঞপ্তি বিশ্লেষণ", "Circular analysis")}</strong>
                 <span>
-                  {t("লোকাল AI", "Local AI")} · {s.ai.indexed}/{s.jobs.length}
+                  {t("লোকাল AI", "Local AI")} · {s.ai.indexed}/{openJobs.length}
                 </span>
                 <span>
                   {t("সংযুক্তি খোঁজা হয়েছে", "Checked for attachments")} ·{" "}
-                  {s.jobs.filter((j) => j.pdf.status).length}/{s.jobs.length}
+                  {openJobs.filter((j) => j.pdf.status).length}/{openJobs.length}
                 </span>
                 <span>
                   {t("সংযুক্তি পড়া হয়েছে", "Listings with attachments read")} ·{" "}
-                  {s.jobs.filter((j) => j.pdf.methods?.length).length}
+                  {openJobs.filter((j) => j.pdf.methods?.length).length}
                 </span>
                 <span>
                   {t("মূল তথ্য পাওয়া গেছে", "Excerpts found")} ·{" "}
@@ -1842,7 +2040,7 @@ function App() {
                       (k) =>
                         k +
                         " " +
-                        s.jobs.filter(
+                        openJobs.filter(
                           (j) =>
                             j.pdf.status === "evidence" && j.pdf.method === k,
                         ).length,
@@ -1852,7 +2050,7 @@ function App() {
                 <span>
                   {t("যাচাই বাকি বা পড়া যায়নি", "Review or unreadable")} ·{" "}
                   {
-                    s.jobs.filter(
+                    openJobs.filter(
                       (j) =>
                         j.pdf.status === "review" || j.pdf.status === "error",
                     ).length
@@ -1873,7 +2071,7 @@ function App() {
                   )}{" "}
                   ·{" "}
                   {
-                    s.jobs.filter(
+                    openJobs.filter(
                       (j) =>
                         j.pdf.status === "evidence" &&
                         j.pdf.gateway === "verified",
@@ -1896,7 +2094,7 @@ function App() {
                     {s.ai.vector_backend ? ` (${s.ai.vector_backend})` : ""}
                   </span>
                 )}
-                {s.jobs.some((j) => j.pdf.gateway === "content-blocked") && (
+                {openJobs.some((j) => j.pdf.gateway === "content-blocked") && (
                   <small className="caution">
                     {t(
                       "গেটওয়ে অনুরোধ প্রত্যাখ্যান করেছে। স্থানীয় বিশ্লেষণ চলছে।",

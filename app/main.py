@@ -8,9 +8,10 @@ import os
 import re
 import secrets
 import threading
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
+from types import SimpleNamespace
 from typing import Literal
 from urllib.parse import urlencode, urlsplit
 
@@ -623,6 +624,91 @@ def create_cover_letter(jid: str, data: CoverLetterInput, u=AUTH, db=DB):
     return {"ok": True, **draft}
 
 
+_qa_cache_lock = threading.Lock()
+_qa_cache: OrderedDict[tuple, tuple[int, dict]] = OrderedDict()
+_QA_CACHE_MAX = 256
+_QA_CACHE_TTL = 600
+
+
+class EligibilityQaInput(BaseModel):
+    question: str = Field(default="", max_length=240)
+    lang: Literal["bn", "en"] = "bn"
+
+
+@app.post("/api/jobs/{jid}/eligibility-qa")
+def job_eligibility_qa(jid: str, data: EligibilityQaInput, req: Request):
+    raw_cookie = req.cookies.get(COOKIE, "")
+    if not raw_cookie:
+        raise HTTPException(401, "Please sign in.")
+    with Session() as rdb:
+        tok = rdb.get(Token, messaging.digest(raw_cookie))
+        if not tok or tok.kind != "session" or tok.expires <= now():
+            raise HTTPException(401, "Please sign in.")
+        u = rdb.get(User, tok.user_id)
+        if not u or not u.active:
+            raise HTTPException(401, "Please sign in.")
+        uid = u.id
+        u_name = u.name or ""
+        u_profile = dict(u.profile or {})
+
+        limit(("eligibility-qa", uid), 15, 3600)
+
+        job = rdb.get(Job, jid)
+        if not job or (job.scope != "public" and job.owner_id != uid):
+            raise HTTPException(404, "Job is unavailable.")
+        is_open = job.deadline >= today() and (not job.closes or job.closes > now())
+        if not is_open and not rdb.get(Saved, (uid, jid)):
+            raise HTTPException(404, "Job is closed or unavailable.")
+
+        analysis = job.analysis
+        analysis_checked = int(analysis.checked or 0) if analysis else 0
+        analysis_snap = (
+            SimpleNamespace(
+                pdf=dict(analysis.pdf or {}),
+                topics=list(analysis.topics or []),
+                checked=analysis_checked,
+            )
+            if analysis
+            else None
+        )
+        job_snap = SimpleNamespace(
+            id=job.id,
+            title=job.title,
+            org=job.org,
+            sector=job.sector,
+            grade=job.grade,
+            location=job.location,
+            deadline=job.deadline,
+            closes=job.closes,
+            info=job.info,
+            raw_excerpt=job.raw_excerpt,
+            analysis=analysis_snap,
+        )
+
+    profile_fp = hashlib.sha256(
+        json.dumps(u_profile, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()[:16]
+    q_norm = " ".join((data.question or "").strip().lower().split())[:240]
+    cache_key = (uid, jid, analysis_checked, profile_fp, data.lang, q_norm)
+
+    ts_now = now()
+    with _qa_cache_lock:
+        hit = _qa_cache.get(cache_key)
+        if hit and (ts_now - hit[0]) < _QA_CACHE_TTL:
+            _qa_cache.move_to_end(cache_key)
+            return {**hit[1], "cached": True}
+
+    result = career_ai.answer_eligibility(
+        job_snap, u_profile, question=data.question, lang=data.lang, user_name=u_name
+    )
+    with _qa_cache_lock:
+        _qa_cache[cache_key] = (now(), result)
+        _qa_cache.move_to_end(cache_key)
+        while len(_qa_cache) > _QA_CACHE_MAX:
+            _qa_cache.popitem(last=False)
+    return {**result, "cached": False}
+
+
 class PushKeys(BaseModel):
     p256dh: str = Field(min_length=10, max_length=300)
     auth: str = Field(min_length=6, max_length=200)
@@ -737,6 +823,7 @@ def save(jid: str, u=AUTH, db=DB):
     if saved:
         db.delete(saved)
         companion.cancel_auto_reminders(db, u.id, jid)
+        companion.cancel_exam_reminders(db, u.id, jid)
     else:
         job = valid_job(db, jid, u.id)
         db.add(Saved(user_id=u.id, job_id=jid, status="saved", note="", updated=now()))
@@ -747,14 +834,57 @@ def save(jid: str, u=AUTH, db=DB):
 
 
 class SavedStatusUpdate(BaseModel):
-    status: Literal["saved", "preparing", "applied", "interview", "dismissed"]
+    status: Literal[
+        "saved", "preparing", "applied", "exam", "interview", "offer", "dismissed"
+    ]
     note: str | None = Field(default=None, max_length=500)
+    exam_date: str | None = Field(default=None, max_length=10)
+    roll_no: str | None = Field(default=None, max_length=80)
 
 
 @app.put("/api/saved/{jid}")
 def update_saved(jid: str, data: SavedStatusUpdate, u=AUTH, db=DB):
-    job = valid_job(db, jid, u.id)
-    res = companion.set_saved_status(db, u, job, data.status, note=data.note)
+    clean_exam: str | None = None
+    if data.exam_date is not None:
+        raw_ed = data.exam_date.strip()
+        if raw_ed == "":
+            clean_exam = ""
+        else:
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_ed):
+                raise HTTPException(400, "Exam date must be YYYY-MM-DD.")
+            try:
+                parsed_ed = date.fromisoformat(raw_ed)
+            except ValueError:
+                raise HTTPException(400, "Invalid exam calendar date.")
+            min_allowed = date.fromisoformat(today()) - timedelta(days=1)
+            max_allowed = date.fromisoformat(today()) + timedelta(days=1095)
+            if parsed_ed < min_allowed:
+                raise HTTPException(
+                    400, "Exam date cannot be more than 1 day in the past."
+                )
+            if parsed_ed > max_allowed:
+                raise HTTPException(
+                    400, "Exam date cannot be more than 3 years in the future."
+                )
+            clean_exam = parsed_ed.isoformat()
+
+    existing_saved = db.get(Saved, (u.id, jid))
+    if existing_saved:
+        job = db.get(Job, jid)
+        if not job or (job.scope != "public" and job.owner_id != u.id):
+            raise HTTPException(404, "Job is closed or unavailable.")
+    else:
+        job = valid_job(db, jid, u.id)
+
+    res = companion.set_saved_status(
+        db,
+        u,
+        job,
+        data.status,
+        note=data.note,
+        exam_date=clean_exam,
+        roll_no=data.roll_no,
+    )
     db.commit()
     return {"ok": True, **res}
 
@@ -932,12 +1062,13 @@ def run_dict(r):
     )
 
 
-def serialize_job(j, u=None):
+def serialize_job(j, u=None, *, expired: bool = False):
     out = dict(
         **fields(
             j,
             "id title org sector grade info location source deadline closes url first_seen scope origin_kind trust trust_tier raw_excerpt",
         ),
+        expired=expired,
         also_seen_on=list(j.also_seen_on or []),
         scam_flags=list(j.scam_flags or []),
         pdf=(j.analysis.pdf if j.analysis else {}) or {},
@@ -1001,10 +1132,26 @@ def inbox(db, u):
 @app.get("/api/state")
 def state(u=OPTIONAL, db=DB):
     jobs = worker.open_jobs(db, u.id if u else None)
+    open_ids = {j.id for j in jobs}
+    extra_saved_jobs: list[Job] = []
     search_ok, search_prov = search_providers.configured()
     personal = {}
     if u:
         saved_rows = list(db.scalars(select(Saved).where(Saved.user_id == u.id)))
+        cur_today = today()
+        tracked_expired_ids = [
+            s.job_id
+            for s in saved_rows
+            if s.job_id not in open_ids
+            and (
+                s.status in ("applied", "exam", "interview", "offer")
+                or (s.exam_date and s.exam_date >= cur_today)
+            )
+        ]
+        if tracked_expired_ids:
+            for ej in db.scalars(select(Job).where(Job.id.in_(tracked_expired_ids))):
+                if ej.scope == "public" or ej.owner_id == u.id:
+                    extra_saved_jobs.append(ej)
         watches = list(
             db.scalars(
                 select(AgentWatch)
@@ -1040,7 +1187,13 @@ def state(u=OPTIONAL, db=DB):
             },
             "saved": [s.job_id for s in saved_rows],
             "saved_meta": {
-                s.job_id: {"status": s.status, "note": s.note, "updated": s.updated}
+                s.job_id: {
+                    "status": s.status,
+                    "note": s.note,
+                    "exam_date": s.exam_date,
+                    "roll_no": s.roll_no,
+                    "updated": s.updated,
+                }
                 for s in saved_rows
             },
             "reminders": [
@@ -1092,7 +1245,25 @@ def state(u=OPTIONAL, db=DB):
             "vector_jobs": int(db.scalar(select(func.count(JobVector.job_id))) or 0),
             "vector_backend": "pgvector" if has_pgvector() else "numpy",
         },
-        jobs=[serialize_job(j, u) for j in jobs],
+        jobs=[
+            *(serialize_job(j, u, expired=False) for j in jobs),
+            *(serialize_job(j, u, expired=True) for j in extra_saved_jobs),
+        ],
+    )
+
+
+@app.get("/api/search/semantic")
+async def semantic_search(
+    req: Request,
+    q: str = "",
+    sector: Literal["all", "govt", "private"] = "all",
+):
+    limit(("semantic-search", req.client.host if req.client else "unknown"), 30, 60)
+    clean_q = " ".join((q or "").split()).strip()
+    if len(clean_q) < 3 or len(clean_q) > 160:
+        raise HTTPException(400, "Query must be between 3 and 160 characters.")
+    return await asyncio.to_thread(
+        vector_rag.search_jobs_semantic, clean_q, sector=sector
     )
 
 
@@ -1446,25 +1617,50 @@ def employer_post_job(data: EmployerPostInput, req: Request, u=OPTIONAL, db=DB):
 
 
 _APIFY_DATASET_RE = re.compile(r"[A-Za-z0-9_-]{6,64}")
+MAX_POSTER_VISION_PER_WEBHOOK = 6
 _SOCIAL_HIRING_RE = re.compile(
     r"(?:\b(?:we(?:'re| are)\s+hiring|urgent\s+hiring|now\s+hiring|"
     r"job\s+circular|vacancy|vacancies|is\s+hiring|is\s+looking\s+for|is\s+recruiting|"
     r"application\s+deadline|last\s+date\s+to\s+apply|"
-    r"how\s+to\s+apply|apply\s+(?:now|here|online|before|by)|send\s+your\s+cv)\b|"
+    r"how\s+to\s+apply|apply\s+(?:now|here|online|before|by)|send\s+your\s+cv|"
+    r"probationary\s+officer|management\s+trainee|fresher(?:s)?|intern(?:ship)?|"
+    r"bdt\s*\d[\d,]*)\b|"
     r"\b(?:hiring|position|job\s+title)\s*[:|!\-]|"
     r"নিয়োগ\s*বিজ্ঞপ্তি|নিয়োগ\s*বিজ্ঞপ্তি|আবেদনের\s*শেষ|আবেদন\s*করুন|পদে\s*নিয়োগ|পদে\s*নিয়োগ|"
-    r"লোক\s*নিয়োগ|জনবল\s*নিয়োগ)",
+    r"লোক\s*নিয়োগ|জনবল\s*নিয়োগ|বেতন|পদসংখ্যা|শিক্ষাগত\s*যোগ্যতা|চাকরির\s*(?:খবর|সুযোগ))",
+    re.IGNORECASE,
+)
+_SOCIAL_EXPLICIT_JOB_RE = re.compile(
+    r"(?:\b(?:apply\s+(?:now|here|online|before|by)|application\s+deadline|"
+    r"last\s+date\s+to\s+apply|job\s+circular|send\s+your\s+cv)\b|"
+    r"নিয়োগ\s*বিজ্ঞপ্তি|নিয়োগ\s*বিজ্ঞপ্তি|আবেদনের\s*শেষ|আবেদন\s*করুন)",
+    re.IGNORECASE,
+)
+_SOCIAL_NON_JOB_RE = re.compile(
+    r"(?:\b(?:happy\s+new\s+year|cv\s+tips|resume\s+tips|interview\s+tips|"
+    r"eid\s+mubarak)\b|"
+    r"শুভ\s*নববর্ষ|সিভি\s*টিপস|রেফারেন্স\s*হিসেবে|ইন্টারভিউ\s*টিপস)",
     re.IGNORECASE,
 )
 
 
-def _parse_social_webhook_item(item: dict) -> dict | None:
+def _parse_social_webhook_item(
+    item: dict, vision_state: dict | None = None
+) -> dict | None:
     """Convert an Apify FB post or Meta Graph API post into a canonical job row."""
-    raw_text = str(
+    caption = str(
         item.get("text") or item.get("message") or item.get("postText") or ""
     ).strip()
-    if len(raw_text) < 40 or not _SOCIAL_HIRING_RE.search(raw_text):
+    media_ocr = social_capture.extract_media_ocr(item)
+    raw_text = "\n".join(p for p in (caption, media_ocr) if p).strip()
+
+    if (
+        raw_text
+        and _SOCIAL_NON_JOB_RE.search(raw_text)
+        and not _SOCIAL_EXPLICIT_JOB_RE.search(raw_text)
+    ):
         return None
+
     raw_url = str(
         item.get("url")
         or item.get("permalink_url")
@@ -1479,20 +1675,57 @@ def _parse_social_webhook_item(item: dict) -> dict | None:
         except net_guard.UnsafeURL:
             post_url = ""
 
-    extracted, _ = social_capture.extract_post_fields(raw_text, source_url=post_url)
+    media_urls = social_capture.extract_media_urls(item)
+    text_matches = len(raw_text) >= 40 and bool(_SOCIAL_HIRING_RE.search(raw_text))
+    extracted: dict = {}
+    if text_matches:
+        extracted, _ = social_capture.extract_post_fields(raw_text, source_url=post_url)
+        first_line = next((ln.strip() for ln in raw_text.splitlines() if ln.strip()), "")
+        if "|" in first_line and (
+            not extracted.get("org") or extracted.get("org") == "Captured Post"
+        ):
+            parts = [
+                p.strip()
+                for p in first_line.split("|")
+                if p.strip() and not re.fullmatch(r"(?i)(?:urgent\s+)?hiring!?", p.strip())
+            ]
+            if len(parts) >= 2:
+                extracted["title"] = parts[0][:220]
+                extracted["org"] = parts[-1][:220]
+
+    cur_today = today()
+    if extracted.get("deadline") and extracted["deadline"] < cur_today:
+        return None
+    has_complete_text = bool(
+        text_matches
+        and len((extracted.get("title") or "").strip()) >= 3
+        and bool(extracted.get("deadline"))
+    )
+
+    if (
+        not has_complete_text
+        and media_urls
+        and gateway.provider() not in ("off", "local")
+    ):
+        used = int(vision_state.get("used", 0)) if vision_state is not None else 0
+        if used < MAX_POSTER_VISION_PER_WEBHOOK:
+            if vision_state is not None:
+                vision_state["used"] = used + 1
+            poster = social_capture.extract_poster_job(media_urls[0], raw_text, post_url)
+            if poster and poster.get("_not_job"):
+                if not _SOCIAL_EXPLICIT_JOB_RE.search(raw_text):
+                    return None
+            elif poster:
+                for k, v in poster.items():
+                    if v not in (None, ""):
+                        extracted[k] = v
+                text_matches = True
+
+    if not text_matches:
+        return None
+
     title = (extracted.get("title") or "").strip()
     org = (extracted.get("org") or "").strip()
-    # Handle "HIRING | Role | Organization" pipe format common on BD Facebook job pages.
-    first_line = next((ln.strip() for ln in raw_text.splitlines() if ln.strip()), "")
-    if "|" in first_line and (not org or org == "Captured Post"):
-        parts = [
-            p.strip()
-            for p in first_line.split("|")
-            if p.strip() and not re.fullmatch(r"(?i)(?:urgent\s+)?hiring!?", p.strip())
-        ]
-        if len(parts) >= 2:
-            title = parts[0][:220]
-            org = parts[-1][:220]
     if len(title) < 3:
         return None
 
@@ -1507,10 +1740,10 @@ def _parse_social_webhook_item(item: dict) -> dict | None:
 
     deadline = extracted.get("deadline")
     trust = "verified"
-    if not deadline or deadline < today():
-        if deadline and deadline < today():
+    if not deadline or deadline < cur_today:
+        if deadline and deadline < cur_today:
             return None
-        deadline = (date.fromisoformat(today()) + timedelta(days=14)).isoformat()
+        deadline = (date.fromisoformat(cur_today) + timedelta(days=14)).isoformat()
         trust = "unverified"
 
     final_url = extracted.get("apply_url") or post_url
@@ -1550,7 +1783,7 @@ def _parse_social_webhook_item(item: dict) -> dict | None:
     row["trust"] = trust
     row["trust_tier"] = verdict["trust_tier"]
     row["scam_flags"] = verdict["flags"]
-    row["raw_excerpt"] = raw_text[:1800]
+    row["raw_excerpt"] = (raw_text or extracted.get("info") or title)[:1800]
     return row
 
 
@@ -1637,8 +1870,9 @@ def _process_webhook_ingest(payload: dict) -> tuple[dict, list[str]]:
         rows_to_save = []
         skipped = 0
         scams_blocked = 0
+        vision_state = {"used": 0}
         for item in raw_items[:50]:
-            parsed_row = _parse_social_webhook_item(item)
+            parsed_row = _parse_social_webhook_item(item, vision_state=vision_state)
             if parsed_row is None:
                 skipped += 1
             elif parsed_row.get("_scam"):
@@ -1668,6 +1902,7 @@ def _process_webhook_ingest(payload: dict) -> tuple[dict, list[str]]:
                 "merged": merged,
                 "skipped": skipped,
                 "scams_blocked": scams_blocked,
+                "poster_vision": vision_state["used"],
                 "job_ids": job_ids,
             },
             new_ids,
@@ -2582,6 +2817,26 @@ def sync(u=ADMIN, db=DB):
     db.commit()
     worker.run_now.set()
     return {"ok": True}
+
+
+@app.post("/api/admin/vectors/backfill")
+def admin_vectors_backfill(u=ADMIN, db=DB):
+    limit(("vector-backfill", u.id), 3, 600)
+    if not vector_rag.embeddings_url():
+        raise HTTPException(400, "Vector embeddings are not configured.")
+    if vector_rag.backfill_lock.locked():
+        return {"ok": True, "started": False, "running": True}
+    db.add(Audit(actor=u.email, action="Started vector backfill"))
+    db.commit()
+
+    def _run_backfill():
+        try:
+            vector_rag.backfill_open_jobs(batch_size=25, max_jobs=400)
+        except Exception as exc:  # noqa: BLE001 - isolate background backfill errors
+            worker.log.warning("Vector backfill failed: %s", type(exc).__name__)
+
+    threading.Thread(target=_run_backfill, daemon=True).start()
+    return {"ok": True, "started": True, "running": True}
 
 
 if (ROOT / "web/dist").is_dir():

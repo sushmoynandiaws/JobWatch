@@ -1088,6 +1088,10 @@ dialog::backdrop {
 }
 .statusRow {
   margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
 }
 .statusLabel {
   flex-direction: row;
@@ -1112,6 +1116,16 @@ dialog::backdrop {
   background: var(--wash);
   border-color: #b7dccb;
   color: var(--green);
+}
+.statusSelect.st-exam {
+  background: #fff6e8;
+  border-color: #ebd0a7;
+  color: #90520b;
+}
+.statusSelect.st-offer {
+  background: #d4ede1;
+  border-color: #94ccb2;
+  color: #075940;
 }
 .statusSelect.st-preparing {
   background: #edf3fa;
@@ -1507,4 +1521,74 @@ dialog::backdrop {
 .livebanner svg {
   width: 15px;
   height: 15px;
+}
+.stagebar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-bottom: 12px;
+}
+.stagebar button {
+  font-size: 12px;
+  padding: 6px 11px;
+  border-radius: 23px;
+  gap: 6px;
+}
+.stagebar button span {
+  font-size: 11px;
+  font-weight: 620;
+  color: var(--muted);
+  background: var(--canvas);
+  border-radius: 16px;
+  padding: 0 6px;
+}
+.stagebar button[aria-pressed="true"] {
+  background: var(--wash);
+  border-color: var(--green);
+  color: var(--green);
+}
+.stagebar button[aria-pressed="true"] span {
+  background: #fff;
+  color: var(--green);
+}
+.tag.examchip {
+  background: #fff6e8;
+  color: #90520b;
+}
+.tag.verdict-eligible {
+  background: var(--green);
+  color: #fff;
+}
+.tag.verdict-likely {
+  background: var(--wash);
+  color: var(--green);
+}
+.qaresult {
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.qaresult p {
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--ink);
+}
+.qalist {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.qalist.ok {
+  color: var(--green);
+}
+.qalist.gap {
+  color: #90520b;
 }

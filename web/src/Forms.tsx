@@ -37,6 +37,7 @@ import {
   api,
   browserOn,
   captureWarningLabel,
+  checkEligibilityQa,
   subjectLabel,
   datetime,
   dateLabel,
@@ -49,6 +50,7 @@ import {
   type CaptureResult,
   type CoverLetterResult,
   type CvParseResult,
+  type EligibilityQaResponse,
   type Job,
   type State,
   type Translate,
@@ -2241,6 +2243,142 @@ export function ResetPasswordForm({
         {t("পাসওয়ার্ড আপডেট করুন", "Update password")}
       </button>
     </form>
+  );
+}
+
+export function EligibilityQaSection({
+  jobId,
+  lang,
+  t,
+}: {
+  jobId: string;
+  lang: "bn" | "en";
+  t: Translate;
+}) {
+  const [question, setQuestion] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [result, setResult] = useState<EligibilityQaResponse | null>(null);
+  const seq = useRef(0);
+
+  useEffect(() => {
+    seq.current += 1;
+    setQuestion("");
+    setBusy(false);
+    setErr("");
+    setResult(null);
+  }, [jobId]);
+
+  async function ask() {
+    const cur = ++seq.current;
+    setBusy(true);
+    setErr("");
+    try {
+      const res = await checkEligibilityQa(jobId, question.trim(), lang);
+      if (cur !== seq.current) return;
+      setResult(res);
+    } catch (e) {
+      if (cur !== seq.current) return;
+      setErr((e as Error).message);
+    } finally {
+      if (cur === seq.current) setBusy(false);
+    }
+  }
+
+  function verdictMeta(v: EligibilityQaResponse["verdict"]) {
+    switch (v) {
+      case "eligible":
+        return { cls: "verdict-eligible", label: t("যোগ্য", "Eligible") };
+      case "likely":
+        return { cls: "verdict-likely", label: t("সম্ভাব্য যোগ্য", "Likely eligible") };
+      case "ineligible":
+        return { cls: "rejected", label: t("যোগ্য নন", "Not eligible") };
+      default:
+        return { cls: "caution", label: t("যাচাই করুন", "Check circular") };
+    }
+  }
+
+  return (
+    <section className="subsection qabox">
+      <div className="heading">
+        <Sparkles className="green" />
+        <h3>{t("আমি কি যোগ্য? (AI যাচাই)", "Am I eligible? (AI check)")}</h3>
+      </div>
+      <div className="noterow">
+        <input
+          maxLength={240}
+          aria-label={t("যোগ্যতা নিয়ে প্রশ্ন", "Eligibility question")}
+          value={question}
+          onChange={(e) => setQuestion(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !busy) {
+              e.preventDefault();
+              void ask();
+            }
+          }}
+          placeholder={t(
+            "প্রশ্ন লিখুন (ঐচ্ছিক), যেমন: ৩.৫০ সিজিপিএ-এ কি হবে?",
+            "Optional question, e.g. Am I eligible with 3.50 CGPA?",
+          )}
+        />
+        <button
+          type="button"
+          className="soft"
+          disabled={busy}
+          onClick={() => void ask()}
+        >
+          <Sparkles />
+          {busy
+            ? t("যাচাই হচ্ছে…", "Checking…")
+            : t("আমি কি যোগ্য?", "Check eligibility")}
+        </button>
+      </div>
+      {err && <p role="alert">{err}</p>}
+      {result && (() => {
+        const vm = verdictMeta(result.verdict);
+        return (
+          <div className="qaresult">
+            <div className="meta">
+              <span className={"tag " + vm.cls}>{vm.label}</span>
+              {typeof result.score === "number" && result.score > 0 && (
+                <small>
+                  {t(
+                    `মিল ${toBnDigits(Math.round(result.score))}%`,
+                    `Match ${Math.round(result.score)}%`,
+                  )}
+                </small>
+              )}
+              <small>
+                {result.source === "ai"
+                  ? t("AI বিশ্লেষণ", "AI analysis")
+                  : t("নিয়মভিত্তিক যাচাই", "Rule-based check")}
+              </small>
+            </div>
+            {result.summary && <p>{result.summary}</p>}
+            {result.matched?.length > 0 && (
+              <ul className="qalist ok">
+                {result.matched.map((item, i) => (
+                  <li key={i}>{item}</li>
+                ))}
+              </ul>
+            )}
+            {result.gaps?.length > 0 && (
+              <ul className="qalist gap">
+                {result.gaps.map((item, i) => (
+                  <li key={i}>{item}</li>
+                ))}
+              </ul>
+            )}
+            {result.tip && (
+              <small className="green">
+                <strong>{t("পরামর্শ: ", "Tip: ")}</strong>
+                {result.tip}
+              </small>
+            )}
+          </div>
+        );
+      })()}
+    </section>
   );
 }
 

@@ -96,6 +96,8 @@ def deadline_changed(db, job, old):
         select(Reminder).where(Reminder.job_id == job.id, Reminder.status == "pending")
     ):
         watchers.add(rem.user_id)
+        if rem.origin == "exam":
+            continue
         if rem.days_before is not None:
             if rem.nudge_stage == "0d":
                 new_due = before_day(job, 0, hour=8, minute=30)
@@ -368,6 +370,11 @@ def sync(stop=None):
         all_new = fresh_ids + custom_new_ids
         if all_new:
             vector_rag.reverse_match_many(all_new)
+        if vector_rag.embeddings_url():
+            try:
+                vector_rag.backfill_open_jobs(batch_size=25, max_jobs=100)
+            except Exception as exc:  # noqa: BLE001 - isolate vector backfill errors
+                log.warning("Vector backfill failed: %s", type(exc).__name__)
     finally:
         sync_lock.release()
 
@@ -402,6 +409,36 @@ def tick():
             .order_by(Reminder.due)
         ):
             j, u = db.get(Job, r.job_id), db.get(User, r.user_id)
+            if r.origin == "exam":
+                saved = db.get(Saved, (r.user_id, r.job_id))
+                if (
+                    not j
+                    or not u
+                    or not u.active
+                    or not saved
+                    or saved.status == "dismissed"
+                    or r.due < now() - 48 * 3600
+                ):
+                    r.status = "expired"
+                    continue
+                lines = [f"{j.title} · {j.org}"]
+                if saved.exam_date:
+                    lines.append(f"Exam date: {saved.exam_date} (Dhaka)")
+                if saved.roll_no:
+                    lines.append(f"Roll/Admit: {saved.roll_no}")
+                if j.url:
+                    lines.append(j.url)
+                notify(
+                    db,
+                    u,
+                    f"exam:{r.id}",
+                    "exam",
+                    "Exam Reminder · " + j.title,
+                    "\n".join(lines),
+                    j,
+                )
+                r.status = "sent"
+                continue
             if (
                 not j
                 or not u

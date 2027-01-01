@@ -563,6 +563,11 @@ def deliver(limit=25):
                 ):
                     row.status = "cancelled"
                     continue
+            elif n.job_id and n.kind == "exam":
+                saved_row = db.get(Saved, (u.id, n.job_id))
+                if not saved_row or saved_row.status == "dismissed":
+                    row.status = "cancelled"
+                    continue
             if not u.active or not allowed(u, db.get(Plan, effective(u)), row.channel):
                 row.status = "cancelled"
                 continue

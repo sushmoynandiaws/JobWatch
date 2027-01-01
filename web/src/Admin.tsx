@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  backfillVectors,
   dateLabel,
   datetime,
   isHttpUrl,
@@ -733,15 +734,18 @@ export function Admin({
   state,
   update,
   t,
+  flash,
 }: {
   state: State;
   update: Save;
   t: Translate;
+  flash?: (msg: string) => void;
 }) {
   const [tab, set] = useState<AdminTab>("users"),
     [info, load] = useState<Controls>(),
     [q, search] = useState(""),
     [err, error] = useState(""),
+    [backfilling, setBackfilling] = useState(false),
     [showAddSource, setShowAddSource] = useState(false),
     [selectedPreset, setSelectedPreset] = useState<SourcePreset | null>(null),
     [presets, setPresets] = useState<SourcePreset[]>([]),
@@ -799,6 +803,29 @@ export function Admin({
     if (ok) await reload();
     return ok;
   };
+
+  async function runBackfill() {
+    if (backfilling) return;
+    setBackfilling(true);
+    try {
+      const res = await backfillVectors();
+      flash?.(
+        res.started === false
+          ? t(
+              "ভেক্টর ব্যাকফিল আগে থেকেই চলছে",
+              "Vector backfill is already running",
+            )
+          : t("ভেক্টর ব্যাকফিল শুরু হয়েছে", "Vector backfill started"),
+      );
+      await reload();
+    } catch (e) {
+      const msg = (e as Error).message;
+      flash?.(msg);
+      error(msg);
+    } finally {
+      setBackfilling(false);
+    }
+  }
 
   const submissions = info?.submissions || [];
   const pendingCount = submissions.filter((x) => x.status === "pending").length;
@@ -1640,13 +1667,28 @@ export function Admin({
         )}
         {tab === "activity" && (
           <div className="panel form">
-            <div>
-              <h3>
-                {t(
-                  "রিয়েল-টাইম পুশ ও ভেক্টর RAG",
-                  "Real-Time Push & Vector RAG",
+            <div className="form">
+              <div className="line flush">
+                <h3>
+                  {t(
+                    "রিয়েল-টাইম পুশ ও ভেক্টর RAG",
+                    "Real-Time Push & Vector RAG",
+                  )}
+                </h3>
+                {state.config.vector_rag && (
+                  <button
+                    type="button"
+                    className="soft compact"
+                    disabled={backfilling}
+                    onClick={() => void runBackfill()}
+                  >
+                    <RefreshCw />
+                    {backfilling
+                      ? t("ব্যাকফিল চলছে…", "Backfilling…")
+                      : t("ভেক্টর ব্যাকফিল", "Backfill vectors")}
+                  </button>
                 )}
-              </h3>
+              </div>
               <div className="statgrid">
                 <div className="statcard">
                   <small>

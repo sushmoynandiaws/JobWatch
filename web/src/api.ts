@@ -14,6 +14,7 @@ export type Job = {
   review: string[];
   blocked: string[];
   scope?: "public" | "personal";
+  expired?: boolean;
   origin_kind?: string;
   trust?: string;
   trust_tier?: "official" | "portal" | "social";
@@ -88,19 +89,48 @@ export type Reminder = {
   org: string;
   due: number;
   status: string;
-  origin?: "manual" | "auto";
+  origin?: "manual" | "auto" | "exam";
   nudge_stage?: string | null;
 };
 export type SavedStatus =
   | "saved"
   | "preparing"
   | "applied"
+  | "exam"
   | "interview"
+  | "offer"
   | "dismissed";
 export type SavedMeta = {
   status: SavedStatus;
   note: string;
   updated: number;
+  exam_date?: string | null;
+  roll_no?: string;
+};
+export type SavedStatusPayload = {
+  status: SavedStatus;
+  note?: string;
+  exam_date?: string | null;
+  roll_no?: string;
+};
+export type SemanticSearchHit = {
+  job_id: string;
+  score: number;
+};
+export type SemanticSearchResponse = {
+  enabled: boolean;
+  backend: string;
+  hits: SemanticSearchHit[];
+};
+export type EligibilityQaResponse = {
+  verdict: "eligible" | "likely" | "check" | "ineligible";
+  summary: string;
+  matched: string[];
+  gaps: string[];
+  tip: string;
+  score: number;
+  source: "ai" | "deterministic";
+  cached?: boolean;
 };
 export type AgentWatch = {
   id: number;
@@ -344,17 +374,23 @@ export const SAVED_STATUSES: SavedStatus[] = [
   "saved",
   "preparing",
   "applied",
+  "exam",
   "interview",
+  "offer",
   "dismissed",
 ];
 export function savedStatusLabel(status: SavedStatus, t: Translate) {
   switch (status) {
     case "preparing":
-      return t("প্রস্তুতি চলছে", "Preparing");
+      return t("প্রস্তুতি", "Preparing");
     case "applied":
-      return t("আবেদন করা হয়েছে", "Applied");
+      return t("আবেদন করা", "Applied");
+    case "exam":
+      return t("পরীক্ষা", "Exam");
     case "interview":
-      return t("সাক্ষাৎকার", "Interview");
+      return t("ভাইভা", "Interview");
+    case "offer":
+      return t("অফার", "Offer");
     case "dismissed":
       return t("বাদ দেওয়া", "Skipped");
     default:
@@ -518,6 +554,53 @@ export async function api<T = unknown>(
     throw new ApiError(msg, response.status);
   }
   return json as T;
+}
+export async function semanticSearch(
+  q: string,
+  sector: string,
+  signal?: AbortSignal,
+): Promise<SemanticSearchResponse> {
+  const params = new URLSearchParams({ q, sector });
+  const response = await fetch("/api/search/semantic?" + params.toString(), {
+    method: "GET",
+    headers: { "X-JobWatch": "1" },
+    signal: signal ?? AbortSignal.timeout(15000),
+  });
+  let json: Record<string, unknown> = {};
+  try {
+    json = await response.json();
+  } catch {
+    if (!response.ok) throw new ApiError("Request failed", response.status);
+  }
+  if (!response.ok) {
+    const detail = json.detail;
+    throw new ApiError(
+      typeof detail === "string" && detail ? detail : "Request failed",
+      response.status,
+    );
+  }
+  return json as SemanticSearchResponse;
+}
+export function checkEligibilityQa(
+  jobId: string,
+  question: string,
+  lang: "bn" | "en",
+): Promise<EligibilityQaResponse> {
+  return api<EligibilityQaResponse>(
+    `jobs/${encodeURIComponent(jobId)}/eligibility-qa`,
+    "POST",
+    { question, lang },
+    45000,
+  );
+}
+export function backfillVectors(): Promise<{
+  ok?: boolean;
+  started?: boolean;
+  running?: boolean;
+  embedded?: number;
+  remaining?: number;
+}> {
+  return api("admin/vectors/backfill", "POST");
 }
 export const datetime = (v: number) =>
   new Intl.DateTimeFormat("en-GB", {

@@ -2,7 +2,7 @@
 
 import logging
 import os
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
@@ -22,7 +22,16 @@ from .db import (
 from .matching import assess, should_notify
 from .sources import DH, today
 
-VALID_STATUSES = ("saved", "preparing", "applied", "interview", "dismissed")
+VALID_STATUSES = (
+    "saved",
+    "preparing",
+    "applied",
+    "exam",
+    "interview",
+    "offer",
+    "dismissed",
+)
+SAVED_STATUSES = VALID_STATUSES
 MAX_AUTO_TRACKED_NON_SAVED = 5
 log = logging.getLogger("jobwatch.companion")
 
@@ -63,7 +72,7 @@ def arm_auto_reminders(db, user, job, *, force_opt_in: bool = False) -> int:
         return 0
 
     saved = db.get(Saved, (user.id, job.id))
-    if saved and saved.status in ("applied", "dismissed"):
+    if saved and saved.status in ("applied", "exam", "interview", "offer", "dismissed"):
         return 0
 
     existing_dues = set(
@@ -127,18 +136,68 @@ def cancel_auto_reminders(db, user_id: int, job_id: str) -> int:
     return int(res.rowcount or 0)
 
 
-def set_saved_status(db, user, job, status: str, note: str | None = None) -> dict:
-    """Upsert application pipeline status and update auto-reminders accordingly."""
+def cancel_exam_reminders(db, user_id: int, job_id: str) -> int:
+    """Cancel pending post-deadline exam reminders for a job."""
+    res = db.execute(
+        update(Reminder)
+        .where(
+            Reminder.user_id == user_id,
+            Reminder.job_id == job_id,
+            Reminder.status == "pending",
+            Reminder.origin == "exam",
+        )
+        .values(status="cancelled")
+    )
+    return int(res.rowcount or 0)
+
+
+def exam_reminder_due(exam_date_iso: str) -> int | None:
+    """Compute Dhaka epoch for an exam reminder: 1 day before at 09:00, or exam day at 07:30."""
+    try:
+        ed = date.fromisoformat(exam_date_iso)
+    except (TypeError, ValueError):
+        return None
+    ts_now = now()
+    eve = int(datetime.combine(ed - timedelta(days=1), time(9, 0), DH).timestamp())
+    if eve > ts_now:
+        return eve
+    morning = int(datetime.combine(ed, time(7, 30), DH).timestamp())
+    if morning > ts_now:
+        return morning
+    return None
+
+
+def set_saved_status(
+    db,
+    user,
+    job,
+    status: str,
+    note: str | None = None,
+    *,
+    exam_date: str | None = None,
+    roll_no: str | None = None,
+) -> dict:
+    """Upsert application pipeline status, exam date/roll note, and sync auto + exam reminders."""
     if status not in VALID_STATUSES:
         raise ValueError(f"Invalid saved status: {status}")
     saved = db.get(Saved, (user.id, job.id))
+    prev_exam = saved.exam_date if saved else None
     ts = now()
+    clean_exam = (
+        None
+        if exam_date is None
+        else (exam_date.strip() or None)
+    )
+    clean_roll = None if roll_no is None else roll_no.strip()[:80]
+
     if not saved:
         saved = Saved(
             user_id=user.id,
             job_id=job.id,
             status=status,
             note=(note or "")[:500],
+            exam_date=clean_exam,
+            roll_no=clean_roll or "",
             updated=ts,
         )
         db.add(saved)
@@ -147,19 +206,78 @@ def set_saved_status(db, user, job, status: str, note: str | None = None) -> dic
         saved.updated = ts
         if note is not None:
             saved.note = note[:500]
+        if exam_date is not None:
+            saved.exam_date = clean_exam
+        if clean_roll is not None:
+            saved.roll_no = clean_roll
     db.flush()
 
     armed = 0
     cancelled = 0
-    if status in ("applied", "dismissed"):
+    if status in ("applied", "exam", "interview", "offer", "dismissed"):
         cancelled = cancel_auto_reminders(db, user.id, job.id)
     elif status in ("saved", "preparing"):
         armed = arm_auto_reminders(db, user, job)
+
+    if status == "dismissed" or (
+        exam_date is not None and saved.exam_date != prev_exam
+    ):
+        cancel_exam_reminders(db, user.id, job.id)
+
+    exam_due: int | None = None
+    if saved.exam_date and status != "dismissed":
+        existing_exam = db.scalar(
+            select(Reminder).where(
+                Reminder.user_id == user.id,
+                Reminder.job_id == job.id,
+                Reminder.origin == "exam",
+                Reminder.status == "pending",
+            )
+        )
+        if existing_exam:
+            exam_due = existing_exam.due
+        else:
+            due = exam_reminder_due(saved.exam_date)
+            if due:
+                collision = db.scalar(
+                    select(Reminder).where(
+                        Reminder.user_id == user.id,
+                        Reminder.job_id == job.id,
+                        Reminder.due == due,
+                    )
+                )
+                if collision is not None:
+                    if collision.origin == "exam":
+                        if collision.status != "pending":
+                            collision.status = "pending"
+                            collision.nudge_stage = "exam"
+                            collision.days_before = None
+                            db.flush()
+                        exam_due = due
+                    elif collision.status == "pending":
+                        exam_due = due
+                else:
+                    db.add(
+                        Reminder(
+                            user_id=user.id,
+                            job_id=job.id,
+                            due=due,
+                            days_before=None,
+                            status="pending",
+                            origin="exam",
+                            nudge_stage="exam",
+                        )
+                    )
+                    db.flush()
+                    exam_due = due
 
     return {
         "job_id": job.id,
         "status": saved.status,
         "note": saved.note,
+        "exam_date": saved.exam_date,
+        "roll_no": saved.roll_no,
+        "exam_reminder_due": exam_due,
         "updated": saved.updated,
         "auto_reminders_armed": armed,
         "auto_reminders_cancelled": cancelled,

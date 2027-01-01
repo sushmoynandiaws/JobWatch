@@ -1,5 +1,6 @@
 """Only public circular text goes upstream. Never put a profile or credentials in a prompt."""
 
+import base64
 import json
 import os
 from urllib.parse import urlsplit
@@ -7,7 +8,9 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, Field
 
-from . import local_ai
+from . import local_ai, net_guard
+
+_DEFAULT_HTTPX_POST = httpx.post
 
 
 class Evidence(BaseModel, extra="forbid"):
@@ -85,17 +88,122 @@ def chat_json(
             headers["cf-aig-authorization"] = "Bearer " + os.environ["CF_AIG_TOKEN"]
         body["model"] = os.environ["JOB_AI_MODEL"]
         body["messages"].insert(0, {"role": "system", "content": system})
-    target = urlsplit(url)
-    if (
-        target.scheme != "https"
-        or not target.hostname
-        or target.username
-        or target.query
-    ):
+    if urlsplit(url).query:
         raise ValueError("Configure an HTTPS gateway endpoint")
-    result = httpx.post(
-        url, headers=headers, json=body, timeout=50, follow_redirects=False
-    )
+    try:
+        safe_url = net_guard.validate_public_url(url, resolve_dns=False)
+    except net_guard.UnsafeURL as exc:
+        raise ValueError("Configure an HTTPS gateway endpoint") from exc
+
+    if httpx.post is not _DEFAULT_HTTPX_POST:
+        result = httpx.post(
+            safe_url, headers=headers, json=body, timeout=50, follow_redirects=False
+        )
+    else:
+        with httpx.Client(
+            trust_env=False, follow_redirects=False, timeout=50.0
+        ) as client:
+            result = client.post(safe_url, headers=headers, json=body)
+    if (
+        result.status_code in (400, 403)
+        and "content-blocked" in result.text[:4096].lower()
+    ):
+        raise ContentBlocked
+    result.raise_for_status()
+    data = result.json()
+    if mode == "anthropic":
+        raw = next((v["text"] for v in data["content"] if v["type"] == "text"), "")
+    else:
+        raw = data["choices"][0]["message"]["content"]
+    if not isinstance(raw, str) or len(raw) > 20000:
+        raise ValueError("Unexpected model output")
+    obj = json.loads(_strip_fences(raw))
+    return schema.model_validate(obj) if obj else None
+
+
+def chat_vision_json(
+    system: str,
+    text_prompt: str,
+    image_bytes: bytes,
+    mime_type: str,
+    schema: type[BaseModel],
+    *,
+    max_tokens: int = 700,
+):
+    """Send a public job poster image + text prompt to hosted Vision LLM and validate JSON."""
+    mode = provider()
+    if mode in ("off", "local"):
+        return None
+    if mime_type not in {"image/jpeg", "image/png", "image/webp"}:
+        raise ValueError("Unsupported vision MIME type.")
+    if not image_bytes or len(image_bytes) > 4_000_000:
+        raise ValueError("Vision image must be non-empty and at most 4 MB.")
+
+    b64 = base64.b64encode(image_bytes).decode("ascii")
+    clean_prompt = (text_prompt or "").strip()[:4000]
+    headers: dict[str, str] = {}
+    if mode == "anthropic":
+        base = os.environ["ANTHROPIC_BASE_URL"].rstrip("/")
+        url = base + ("/messages" if base.endswith("/v1") else "/v1/messages")
+        headers.update(
+            {
+                "Authorization": "Bearer " + os.environ["ANTHROPIC_AUTH_TOKEN"],
+                "anthropic-version": "2023-06-01",
+            }
+        )
+        body = {
+            "model": os.environ["ANTHROPIC_MODEL"],
+            "max_tokens": max_tokens,
+            "system": system,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": mime_type,
+                                "data": b64,
+                            },
+                        },
+                        {"type": "text", "text": clean_prompt},
+                    ],
+                }
+            ],
+        }
+    else:
+        url = os.environ["JOB_AI_URL"]
+        headers["Authorization"] = "Bearer " + os.environ["JOB_AI_KEY"]
+        if os.getenv("CF_AIG_TOKEN"):
+            headers["cf-aig-authorization"] = "Bearer " + os.environ["CF_AIG_TOKEN"]
+        body = {
+            "model": os.environ["JOB_AI_MODEL"],
+            "max_tokens": max_tokens,
+            "messages": [
+                {"role": "system", "content": system},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": clean_prompt},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:{mime_type};base64,{b64}"},
+                        },
+                    ],
+                },
+            ],
+        }
+
+    if urlsplit(url).query:
+        raise ValueError("Gateway endpoint must not include a query string.")
+    try:
+        safe_url = net_guard.validate_public_url(url, resolve_dns=False)
+    except net_guard.UnsafeURL as exc:
+        raise ValueError("Configure a public HTTPS gateway endpoint") from exc
+
+    with httpx.Client(trust_env=False, follow_redirects=False, timeout=35.0) as client:
+        result = client.post(safe_url, headers=headers, json=body)
     if (
         result.status_code in (400, 403)
         and "content-blocked" in result.text[:4096].lower()

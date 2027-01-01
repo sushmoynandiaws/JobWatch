@@ -205,6 +205,8 @@ class Saved(Base):
         String, nullable=False, default="saved", server_default=text("'saved'")
     )
     note = Column(String, nullable=False, default="", server_default=text("''"))
+    exam_date = Column(String)
+    roll_no = Column(String, nullable=False, default="", server_default=text("''"))
     updated = Column(Integer, default=now)
 
 
@@ -603,6 +605,8 @@ def migrate(bind=None):
         "saved": [
             ("status", "VARCHAR NOT NULL DEFAULT 'saved'"),
             ("note", "VARCHAR NOT NULL DEFAULT ''"),
+            ("exam_date", "VARCHAR"),
+            ("roll_no", "VARCHAR NOT NULL DEFAULT ''"),
             ("updated", "INTEGER"),
         ],
         "reminders": [

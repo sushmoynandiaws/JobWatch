@@ -1195,10 +1195,10 @@ def test_bdjobs_official_and_unjobs_bd_adapters():
         )
         un_rows = list(sources.unjobs_bd(client, sources.UNJOBS_BD))
 
-    # 3 valid unique IDs (expired skipped, duplicate Jobid 1573132 deduped, 1573135 gets unique record id via ?id=)
+    # 3 valid unique IDs (expired skipped, duplicate Jobid 1573132 deduped, 1573135 gets unique record id)
     assert len(bd_rows) == 3
     assert len({r["id"] for r in bd_rows}) == 3
-    assert bd_rows[0]["url"] == "https://jobs.bdjobs.com/jobdetails.asp?id=1573132"
+    assert bd_rows[0]["url"] == "https://bdjobs.com/h/details/1573132"
     assert "B.Sc in CSE" in bd_rows[0]["info"] and "<ul>" not in bd_rows[0]["info"]
     assert bd_rows[0]["sector"] == "private"
     assert bd_rows[1]["sector"] == "govt"

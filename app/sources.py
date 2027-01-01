@@ -74,13 +74,12 @@ def date_from_bn(value):
 def record(
     source, sector, url, title, org, day, location="", info="", grade=None, closes=None
 ):
-    # ActionAid rotates opaque detail URLs; BDJobs Official identifies jobs via ?id=.
-    if source == "ActionAid Bangladesh":
-        identity = day + "|" + normalize(location)
-    elif source == "BDJobs.com Official":
-        identity = url
-    else:
-        identity = url.split("?")[0]
+    # ActionAid issues a new opaque detail URL on each refresh.
+    identity = (
+        day + "|" + normalize(location)
+        if source == "ActionAid Bangladesh"
+        else url.split("?")[0]
+    )
     key = "|".join([normalize(org), normalize(title), identity])
     return {
         "id": hashlib.sha256(key.encode()).hexdigest()[:24],
@@ -503,7 +502,7 @@ def bdjobs_official(client, url, *, pages: int = 3):
             yield record(
                 "BDJobs.com Official",
                 sector,
-                f"https://jobs.bdjobs.com/jobdetails.asp?id={jid}",
+                f"https://bdjobs.com/h/details/{jid}",
                 title,
                 org,
                 day,

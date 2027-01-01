@@ -812,6 +812,43 @@ def test_pdf_only_alert_and_grade_filter():
     assert c.get("/api/state").json()["jobs"][0]["blocked"] == ["cgpa"]
 
 
+def test_missing_cgpa_does_not_suppress_alerts():
+    p = main.Profile(
+        sector="all",
+        subjects=["CSE / IT"],
+        grade=0,
+        alerts=True,
+        keywords=[],
+        location="",
+        cgpa=3.5,
+        review_alerts=False,
+    ).model_dump()
+    no_cgpa_job = db.Job(
+        sector="private",
+        title="Software Engineer",
+        info="Python and FastAPI backend role.",
+        location="Dhaka",
+    )
+    res = assess(no_cgpa_job, p)
+    assert res["review"] == [] and res["blocked"] == [] and reasons(no_cgpa_job, p)
+
+    strict_high = db.Job(
+        sector="private",
+        title="Software Engineer",
+        info="Minimum CGPA of 3.75 out of 4.00 required.",
+        location="Dhaka",
+    )
+    assert assess(strict_high, p)["blocked"] == ["cgpa"] and not reasons(strict_high, p)
+
+    met_floor = db.Job(
+        sector="private",
+        title="Software Engineer",
+        info="Minimum CGPA of 3.25 out of 4.00 required.",
+        location="Dhaka",
+    )
+    assert "CGPA ≥ 3.25" in reasons(met_floor, p)
+
+
 @pytest.mark.skipif(
     os.getenv("TEST_LIVE_CATALOG") != "1", reason="requires current catalogue"
 )

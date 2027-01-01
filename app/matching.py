@@ -482,24 +482,26 @@ def assess(job, p):
         else:
             review.append("degree")
     if p.get("cgpa") is not None:
-        needed = re.search(
-            r"(?:minimum |first class or a )cgpa (?:of )?([0-4](?:\.\d{1,2})?)\s*(?:\(on a |out of )4(?:\.00)?\b",
-            source,
-        )
-        if needed:
+        # Missing CGPA in a circular means no stated floor; only enforce when a floor is present.
+        cgpa_re = r"(?:minimum |first class or a )cgpa (?:of )?([0-4](?:\.\d{1,2})?)\s*(?:\(on a |out of )4(?:\.00)?\b"
+        needed = re.search(cgpa_re, source)
+        from_source = bool(needed)
+        if from_source:
             used_document = True
-        if not needed:
-            review.append("cgpa")
-        elif p["cgpa"] < float(needed[1]):
-            (
-                review
-                if re.search(r"relax|first class|equivalent", source)
-                or evidence.get("method") == "OCR"
-                else blocked
-            ).append("cgpa")
         else:
-            hits.append("CGPA ≥ " + needed[1])
-            cgpa_matched = True
+            needed = re.search(cgpa_re, normalize(job.info or ""))
+        if needed:
+            cgpa_ctx = source if from_source else normalize(job.info or "")
+            if p["cgpa"] < float(needed[1]):
+                (
+                    review
+                    if re.search(r"relax|first class|equivalent", cgpa_ctx)
+                    or (from_source and evidence.get("method") == "OCR")
+                    else blocked
+                ).append("cgpa")
+            else:
+                hits.append("CGPA ≥ " + needed[1])
+                cgpa_matched = True
     if p.get("experience") is not None:
         needed = re.search(r"\b(\d{1,2}) years? experience\b", normalize(job.info))
         from_doc = experience_years(source)

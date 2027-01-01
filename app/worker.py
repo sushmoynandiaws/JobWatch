@@ -663,11 +663,41 @@ def tick():
             r.status = "sent"
 
 
+def tail_recent_jobs(since_ts: int) -> int:
+    """Bridge cross-process DB writes (e.g. GitHub Actions swarm) onto live_bus SSE."""
+    from . import live_bus
+
+    if live_bus.subscriber_count() <= 0:
+        return max(since_ts, now())
+    with Session() as db:
+        rows = list(
+            db.scalars(
+                select(Job)
+                .where(
+                    Job.scope == "public",
+                    Job.owner_id.is_(None),
+                    Job.liveness != "dead",
+                    Job.deadline >= today(),
+                    Job.first_seen > since_ts,
+                )
+                .order_by(Job.first_seen.asc(), Job.id.asc())
+                .limit(25)
+            )
+        )
+    max_ts = since_ts
+    for j in rows:
+        if j.first_seen and j.first_seen > max_ts:
+            max_ts = int(j.first_seen)
+        live_bus.publish_job(j, dedupe=True)
+    return max_ts
+
+
 def loop(stop, task):
     from . import agent_scout, companion, radar
 
     offset = 0
     custom_tick = 0
+    live_tail_ts = now()
     while not stop.is_set():
         try:
             if task == "sync":
@@ -684,11 +714,12 @@ def loop(stop, task):
             elif task == "notifications":
                 deliver()
             elif task == "custom_sources":
-                sync_custom_sources(stop)
+                live_tail_ts = tail_recent_jobs(live_tail_ts)
+                sync_custom_sources(stop, max_per_tick=1)
                 custom_tick += 1
-                if custom_tick % 5 == 0 and not stop.is_set():
+                if custom_tick % 15 == 0 and not stop.is_set():
                     sync_fast_builtins(stop)
-                elif custom_tick % 2 == 0 and not stop.is_set():
+                elif custom_tick % 6 == 0 and not stop.is_set():
                     sync_fast_builtins(stop, names=ULTRA_FAST_NAMES)
             elif task == "scout":
                 agent_scout.run_due_watches(stop)
@@ -702,7 +733,9 @@ def loop(stop, task):
             log.error("%s worker %s", task, type(exc).__name__)
         if task == "sync":
             run_now.wait(MINUTES * 60)
-        elif task in ("custom_sources", "scout"):
+        elif task == "custom_sources":
+            stop.wait(20)
+        elif task == "scout":
             stop.wait(60)
         elif task == "radar":
             stop.wait(120)

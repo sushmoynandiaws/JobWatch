@@ -2,6 +2,8 @@
 
 import asyncio
 import threading
+import time
+from collections import deque
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -25,6 +27,7 @@ class _Subscriber:
 
 _lock = threading.Lock()
 _subs: list[_Subscriber] = []
+_recent_job_ids: deque[str] = deque(maxlen=300)
 
 
 def _field(obj, key: str, default=None):
@@ -96,12 +99,16 @@ def job_payload(job_or_dict) -> dict | None:
     jid = str(_field(job_or_dict, "id", "") or "")
     if not jid:
         return None
+    raw_seen = _field(job_or_dict, "first_seen", None)
+    first_seen = int(raw_seen) if isinstance(raw_seen, (int, float)) and raw_seen > 0 else int(time.time())
     return {
         "id": jid,
         "title": str(_field(job_or_dict, "title", "") or ""),
         "org": str(_field(job_or_dict, "org", "") or ""),
         "source": str(_field(job_or_dict, "source", "") or ""),
         "sector": str(_field(job_or_dict, "sector", "") or ""),
+        "location": str(_field(job_or_dict, "location", "") or "")[:80],
+        "first_seen": first_seen,
     }
 
 
@@ -131,12 +138,17 @@ def defer_notice(db, user_id: int, notice_or_dict) -> None:
     )
 
 
-def publish_job(job_or_dict) -> int:
+def publish_job(job_or_dict, *, dedupe: bool = False) -> int:
     """Broadcast a new public job arrival to all live SSE subscribers. Skips personal jobs."""
     payload = job_payload(job_or_dict)
     if not payload:
         return 0
+    jid = payload["id"]
     with _lock:
+        if dedupe and jid in _recent_job_ids:
+            return 0
+        if jid not in _recent_job_ids:
+            _recent_job_ids.append(jid)
         targets = list(_subs)
     for sub in targets:
         _dispatch(sub, ("job", payload))
@@ -173,3 +185,4 @@ def subscriber_count() -> int:
 def clear() -> None:
     with _lock:
         _subs.clear()
+        _recent_job_ids.clear()

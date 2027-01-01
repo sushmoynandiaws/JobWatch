@@ -1268,3 +1268,52 @@ def test_m1_websub_sha256_in_x_hub_signature_and_m2_firecrawl_markdown_bullets_a
     )
     assert cfg["_bandit"]["etag"] is None
     assert cfg["_bandit"]["last_modified"] == "Wed, 01 Jan 2027 00:00:00 GMT"
+
+
+def test_cross_process_tail_recent_jobs_and_live_bus_dedupe():
+    m = _mods()
+    m.live_bus.clear()
+    ts0 = m.db.now()
+    row = m.record(
+        "BDJobs.com Official",
+        "private",
+        "https://jobs.bdjobs.com/jobdetails.asp?id=999101",
+        "Backend Engineer",
+        "Dhaka Soft",
+        future_day(14),
+        location="Dhaka",
+    )
+    row["first_seen"] = ts0 + 5
+    with m.db.Session.begin() as tx:
+        tx.add(m.db.Job(**row))
+
+    # No subscribers -> skips DB query cleanly
+    assert m.worker.tail_recent_jobs(ts0) >= ts0
+
+    # With an active subscriber, tail_recent_jobs broadcasts the new job with first_seen & dedupes repeats
+    import asyncio
+
+    async def _run():
+        q, unsub = m.live_bus.register(None, "tail-test-client")
+        try:
+            high = m.worker.tail_recent_jobs(ts0)
+            assert high == ts0 + 5
+            # Second call with older watermark must NOT duplicate already-published job id
+            m.worker.tail_recent_jobs(ts0)
+            await asyncio.sleep(0.05)
+            events = []
+            while not q.empty():
+                events.append(q.get_nowait())
+            assert len(events) == 1
+            kind, payload = events[0]
+            assert kind == "job"
+            assert payload["id"] == row["id"]
+            assert payload["first_seen"] == ts0 + 5
+            assert payload["location"] == "Dhaka"
+        finally:
+            unsub()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        m.live_bus.clear()

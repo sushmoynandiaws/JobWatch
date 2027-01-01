@@ -1703,3 +1703,128 @@ dialog::backdrop {
   overflow-x: auto;
   color: var(--ink);
 }
+.justadded {
+  margin-bottom: 18px;
+}
+.jahead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.jatitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--ink);
+}
+.jadot {
+  width: 8px;
+  height: 8px;
+  border-radius: 99px;
+  background: #b6c6be;
+}
+.jadot.on {
+  background: #10b981;
+  box-shadow: 0 0 0 4px #10b98126;
+}
+.jacount {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--green);
+  background: var(--wash);
+  border-radius: 16px;
+  padding: 1px 8px;
+}
+.japause {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 540;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--secondary);
+}
+.japause:hover {
+  background: var(--wash);
+  color: var(--green);
+  border-color: transparent;
+}
+.japause svg {
+  width: 13px;
+  height: 13px;
+}
+.jalist {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.jarow {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  padding: 10px 14px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.jarow:hover {
+  border-color: #b7dccb;
+  background: #f8fcfa;
+}
+.jastamp {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--wash);
+  color: var(--green);
+}
+.jastamp.govt {
+  background: #fff6e8;
+  color: #90520b;
+}
+.jastamp svg {
+  width: 16px;
+  height: 16px;
+}
+.jamain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.jamain strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jamain small {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jatime {
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}

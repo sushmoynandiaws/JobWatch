@@ -34,6 +34,8 @@ import {
   Sparkles,
   Upload,
   Send,
+  Pause,
+  Play,
 } from "lucide-react";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/noto-sans-bengali";
@@ -443,6 +445,162 @@ function OpenApiMcpSection({
     </details>
   );
 }
+type LiveFeedEntry = {
+  id: string;
+  title: string;
+  org: string;
+  source: string;
+  sector: string;
+  location: string;
+  first_seen: number;
+};
+
+type LiveFeedRow = {
+  key: string;
+  jobId: string;
+  title: string;
+  subtitle: string;
+  sector: string;
+  count: number;
+  orgQuery: string;
+  first_seen: number;
+};
+
+function relativeAgo(ts: number, nowSec: number, bn: boolean): string {
+  const diff = Math.max(1, nowSec - ts);
+  if (diff < 60) {
+    return bn
+      ? `${toBnDigits(diff)} সেকেন্ড আগে`
+      : `${diff} second${diff === 1 ? "" : "s"} ago`;
+  }
+  const mins = Math.floor(diff / 60);
+  if (mins < 60) {
+    return bn
+      ? `${toBnDigits(mins)} মিনিট আগে`
+      : `${mins} minute${mins === 1 ? "" : "s"} ago`;
+  }
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) {
+    return bn
+      ? `${toBnDigits(hrs)} ঘণ্টা আগে`
+      : `${hrs} hour${hrs === 1 ? "" : "s"} ago`;
+  }
+  const days = Math.floor(hrs / 24);
+  return bn
+    ? `${toBnDigits(days)} দিন আগে`
+    : `${days} day${days === 1 ? "" : "s"} ago`;
+}
+
+function groupLiveFeed(
+  items: LiveFeedEntry[],
+  bn: boolean,
+  limit = 6,
+): LiveFeedRow[] {
+  const sorted = [...items].sort((a, b) => b.first_seen - a.first_seen);
+  const rows: LiveFeedRow[] = [];
+  for (const item of sorted) {
+    const prev = rows[rows.length - 1];
+    const labelOrg = item.org || item.source || "JobWatch BD";
+    const sameBatch =
+      prev &&
+      prev.orgQuery.toLowerCase() === labelOrg.toLowerCase() &&
+      Math.abs(prev.first_seen - item.first_seen) <= 180;
+    if (sameBatch) {
+      prev.count += 1;
+      prev.title = prev.orgQuery;
+      prev.subtitle = bn
+        ? `+${toBnDigits(prev.count)}টি নতুন পদ`
+        : `+${prev.count} new roles`;
+      continue;
+    }
+    if (rows.length >= limit) break;
+    rows.push({
+      key: `${item.id}-${item.first_seen}`,
+      jobId: item.id,
+      title: item.title,
+      subtitle: item.location ? `${labelOrg} (${item.location})` : labelOrg,
+      sector: item.sector,
+      count: 1,
+      orgQuery: labelOrg,
+      first_seen: item.first_seen,
+    });
+  }
+  return rows;
+}
+
+function JustAddedFeed({
+  entries,
+  paused,
+  connected,
+  queuedCount,
+  nowSec,
+  bn,
+  t,
+  onTogglePause,
+  onPickRow,
+}: {
+  entries: LiveFeedEntry[];
+  paused: boolean;
+  connected: boolean;
+  queuedCount: number;
+  nowSec: number;
+  bn: boolean;
+  t: Translate;
+  onTogglePause: () => void;
+  onPickRow: (row: LiveFeedRow) => void;
+}) {
+  const rows = groupLiveFeed(entries, bn, 6);
+  if (!rows.length) return null;
+  return (
+    <section
+      className="justadded"
+      aria-label={t("সদ্য যুক্ত চাকরি", "Just added jobs")}
+    >
+      <div className="jahead">
+        <div className="jatitle">
+          <i className={"jadot" + (connected && !paused ? " on" : "")} />
+          <strong>{t("সদ্য যুক্ত", "Just added")}</strong>
+          {paused && queuedCount > 0 && (
+            <span className="jacount">
+              +{bn ? toBnDigits(queuedCount) : queuedCount}
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          className="japause"
+          aria-pressed={paused}
+          onClick={onTogglePause}
+        >
+          {paused ? <Play /> : <Pause />}
+          {paused ? t("চালু করুন", "Resume") : t("বিরতি", "Pause")}
+        </button>
+      </div>
+      <div className="jalist">
+        {rows.map((row) => (
+          <button
+            type="button"
+            key={row.key}
+            className="jarow"
+            onClick={() => onPickRow(row)}
+          >
+            <span className={"jastamp " + (row.sector || "private")}>
+              {row.sector === "govt" ? <Landmark /> : <Building2 />}
+            </span>
+            <span className="jamain">
+              <strong>{row.title}</strong>
+              <small>{row.subtitle}</small>
+            </span>
+            <time className="jatime">
+              {relativeAgo(row.first_seen, nowSec, bn)}
+            </time>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function SavedPipelineDetail({
   jobId,
   meta,
@@ -698,6 +856,12 @@ function App() {
   const [resetToken, setResetToken] = useState(() => readResetToken());
   const [liveConnected, setLiveConnected] = useState(false),
     [liveNewJobs, setLiveNewJobs] = useState(0);
+  const [liveEvents, setLiveEvents] = useState<LiveFeedEntry[]>([]),
+    [livePaused, setLivePaused] = useState(false),
+    [liveQueue, setLiveQueue] = useState<LiveFeedEntry[]>([]),
+    [liveClock, setLiveClock] = useState(() => Math.floor(Date.now() / 1000));
+  const livePausedRef = useRef(false);
+  livePausedRef.current = livePaused;
   const [liveBusy, setLiveBusy] = useState(false),
     [liveResult, setLiveResult] = useState<LiveSearchResult | null>(null),
     [liveErr, setLiveErr] = useState("");
@@ -829,7 +993,39 @@ function App() {
     }
     const es = new EventSource("/api/stream");
     const onReady = () => setLiveConnected(true);
-    const onJob = () => setLiveNewJobs((n) => n + 1);
+    const onJob = (ev: MessageEvent) => {
+      setLiveNewJobs((n) => n + 1);
+      try {
+        const d = JSON.parse(String(ev.data || "{}"));
+        if (d && d.id && d.title) {
+          const entry: LiveFeedEntry = {
+            id: String(d.id),
+            title: String(d.title),
+            org: String(d.org || ""),
+            source: String(d.source || ""),
+            sector: String(d.sector || "private"),
+            location: String(d.location || ""),
+            first_seen:
+              typeof d.first_seen === "number" && d.first_seen > 0
+                ? d.first_seen
+                : Math.floor(Date.now() / 1000),
+          };
+          if (livePausedRef.current) {
+            setLiveQueue((prev) => [
+              entry,
+              ...prev.filter((x) => x.id !== entry.id).slice(0, 29),
+            ]);
+          } else {
+            setLiveEvents((prev) => [
+              entry,
+              ...prev.filter((x) => x.id !== entry.id).slice(0, 29),
+            ]);
+          }
+        }
+      } catch {
+        // Ignore malformed SSE payload
+      }
+    };
     const onNotice = () => {
       void reloadRef.current();
     };
@@ -845,6 +1041,13 @@ function App() {
       es.close();
     };
   }, [stateReady, streamUserId, streamDisabled]);
+  useEffect(() => {
+    const id = setInterval(
+      () => setLiveClock(Math.floor(Date.now() / 1000)),
+      5000,
+    );
+    return () => clearInterval(id);
+  }, []);
   useEffect(() => {
     document.documentElement.lang = bn ? "bn" : "en";
     localStorage.setItem("lang", bn ? "bn" : "en");
@@ -985,8 +1188,10 @@ function App() {
       : current === "matches"
         ? matched
         : openJobs;
-  const nowSec = Math.floor(Date.now() / 1000);
-  const isGlobalRemoteJob = (j: Job) => {
+  const nowSec = liveClock;
+  const isGlobalRemoteJob = (
+    j: Pick<Job, "sector" | "location" | "source">,
+  ) => {
     if (j.sector !== "private") return false;
     if (
       /bangladesh|dhaka|chattogram|chittagong|sylhet|khulna|rajshahi|barishal|rangpur|mymensingh|cox|gazipur|narayanganj|savar|uttara|mirpur|banani|gulshan|ঢাকা|চট্টগ্রাম|সিলেট|খুলনা|রাজশাহী|বরিশাল|রংপুর|বাংলাদেশ/i.test(
@@ -1574,6 +1779,79 @@ function App() {
                 </>
               ) : (
                 <>
+                  {current === "explore" && !q.trim() && (
+                    <JustAddedFeed
+                      entries={(() => {
+                        const seen = new Set<string>();
+                        const merged: LiveFeedEntry[] = [];
+                        for (const item of liveEvents) {
+                          if (seen.has(item.id)) continue;
+                          const isG = isGlobalRemoteJob(item);
+                          if (region === "bd" && isG) continue;
+                          if (region === "global" && !isG) continue;
+                          if (sector !== "all" && item.sector !== sector)
+                            continue;
+                          seen.add(item.id);
+                          merged.push(item);
+                        }
+                        for (const j of openJobs) {
+                          if (merged.length >= 24) break;
+                          if (seen.has(j.id)) continue;
+                          const isG = isGlobalRemoteJob(j);
+                          if (region === "bd" && isG) continue;
+                          if (region === "global" && !isG) continue;
+                          if (sector !== "all" && j.sector !== sector) continue;
+                          seen.add(j.id);
+                          merged.push({
+                            id: j.id,
+                            title: j.title,
+                            org: j.org,
+                            source: j.source,
+                            sector: j.sector,
+                            location: j.location,
+                            first_seen: j.first_seen,
+                          });
+                        }
+                        return merged;
+                      })()}
+                      paused={livePaused}
+                      connected={liveConnected}
+                      queuedCount={liveQueue.length}
+                      nowSec={nowSec}
+                      bn={bn}
+                      t={t}
+                      onTogglePause={() => {
+                        if (livePaused) {
+                          setLivePaused(false);
+                          if (liveQueue.length) {
+                            setLiveEvents((prev) => {
+                              const ids = new Set(liveQueue.map((x) => x.id));
+                              return [
+                                ...liveQueue,
+                                ...prev.filter((x) => !ids.has(x.id)),
+                              ].slice(0, 30);
+                            });
+                            setLiveQueue([]);
+                          }
+                        } else {
+                          setLivePaused(true);
+                        }
+                      }}
+                      onPickRow={(row) => {
+                        if (row.count === 1) {
+                          const found = s.jobs.find((v) => v.id === row.jobId);
+                          if (found) {
+                            select(found);
+                            return;
+                          }
+                          void reload();
+                        } else {
+                          query(row.orgQuery);
+                          paginate(1);
+                        }
+                      }}
+                    />
+                  )}
                   <div className="sectionhead">
                     <h2>
                       {q

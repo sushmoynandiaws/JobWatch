@@ -411,6 +411,8 @@ function App() {
     readShareParams(),
   );
   const [resetToken, setResetToken] = useState(() => readResetToken());
+  const [liveConnected, setLiveConnected] = useState(false),
+    [liveNewJobs, setLiveNewJobs] = useState(0);
   const [liveBusy, setLiveBusy] = useState(false),
     [liveResult, setLiveResult] = useState<LiveSearchResult | null>(null),
     [liveErr, setLiveErr] = useState("");
@@ -434,6 +436,7 @@ function App() {
       const data = await api<State>("state");
       if (n !== serial.current) return;
       state(data);
+      setLiveNewJobs(0);
       fail(false);
       const id = data.user?.id;
       if (id) {
@@ -455,6 +458,11 @@ function App() {
       fail(true);
     }
   };
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+  const stateReady = Boolean(s);
+  const streamUserId = s?.user?.id ?? 0;
+  const streamDisabled = s?.config.live_sse === false;
   useEffect(() => {
     const syncReset = () => {
       const tok = readResetToken();
@@ -510,14 +518,42 @@ function App() {
     };
     addEventListener("hashchange", changed);
     navigator.serviceWorker?.addEventListener("message", message);
-    void reload();
-    const id = setInterval(reload, 7000);
+    void reloadRef.current();
     return () => {
       removeEventListener("hashchange", changed);
-      clearInterval(id);
       navigator.serviceWorker?.removeEventListener("message", message);
     };
   }, []);
+  useEffect(() => {
+    const id = setInterval(
+      () => void reloadRef.current(),
+      liveConnected ? 25000 : 7000,
+    );
+    return () => clearInterval(id);
+  }, [liveConnected]);
+  useEffect(() => {
+    if (!stateReady || streamDisabled || typeof EventSource === "undefined") {
+      setLiveConnected(false);
+      return;
+    }
+    const es = new EventSource("/api/stream");
+    const onReady = () => setLiveConnected(true);
+    const onJob = () => setLiveNewJobs((n) => n + 1);
+    const onNotice = () => {
+      void reloadRef.current();
+    };
+    es.addEventListener("ready", onReady);
+    es.addEventListener("job", onJob);
+    es.addEventListener("notice", onNotice);
+    es.onerror = () => setLiveConnected(false);
+    return () => {
+      setLiveConnected(false);
+      es.removeEventListener("ready", onReady);
+      es.removeEventListener("job", onJob);
+      es.removeEventListener("notice", onNotice);
+      es.close();
+    };
+  }, [stateReady, streamUserId, streamDisabled]);
   useEffect(() => {
     document.documentElement.lang = bn ? "bn" : "en";
     localStorage.setItem("lang", bn ? "bn" : "en");
@@ -525,6 +561,7 @@ function App() {
   useEffect(() => {
     setLiveResult(null);
     setLiveErr("");
+    setLiveNewJobs(0);
   }, [q]);
   useEffect(() => {
     if (!s || !sharedCapture || shareHandled.current) return;
@@ -1149,6 +1186,27 @@ function App() {
                           </div>
                         )}
                       </div>
+                    )}
+                  {(current === "explore" || current === "matches") &&
+                    liveNewJobs > 0 && (
+                      <button
+                        type="button"
+                        className="livebanner"
+                        onClick={() => {
+                          setLiveNewJobs(0);
+                          void reload();
+                        }}
+                      >
+                        <RefreshCw />
+                        {t(
+                          toBnDigits(liveNewJobs) +
+                            "টি নতুন চাকরি এসেছে — এখনই দেখুন",
+                          liveNewJobs +
+                            (liveNewJobs === 1
+                              ? " new job arrived — Refresh"
+                              : " new jobs arrived — Refresh"),
+                        )}
+                      </button>
                     )}
                   <div className="panel list">
                     {!showing.length &&
@@ -1822,6 +1880,22 @@ function App() {
                     ).length
                   }
                 </span>
+                <span>
+                  {t("লাইভ SSE", "Live SSE")} ·{" "}
+                  {liveConnected
+                    ? t("সংযুক্ত", "Connected")
+                    : t("পোলিং", "Polling")}
+                </span>
+                {s.config.vector_rag && (
+                  <span>
+                    {t("রিভার্স ভেক্টর RAG", "Reverse Vector RAG")} ·{" "}
+                    {t(
+                      `${toBnDigits(s.ai.vector_jobs ?? 0)}টি চাকরি`,
+                      `${s.ai.vector_jobs ?? 0} jobs`,
+                    )}
+                    {s.ai.vector_backend ? ` (${s.ai.vector_backend})` : ""}
+                  </span>
+                )}
                 {s.jobs.some((j) => j.pdf.gateway === "content-blocked") && (
                   <small className="caution">
                     {t(

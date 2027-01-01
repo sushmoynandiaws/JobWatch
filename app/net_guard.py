@@ -220,21 +220,42 @@ def _pace_host(host: str, spacing: float) -> None:
         _last_host_hit[host] = time.monotonic()
 
 
-def safe_fetch(
+def sanitize_http_header_value(raw: str | None) -> str | None:
+    """Allow only printable ASCII (0x20..0x7E) HTTP header values up to 256 chars."""
+    if not isinstance(raw, str):
+        return None
+    val = raw.strip()
+    if not val or len(val) > 256:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) > 0x7E for ch in val):
+        return None
+    return val
+
+
+def _fetch_core(
     client,
     url: str,
     *,
+    etag: str | None = None,
+    last_modified: str | None = None,
     max_bytes: int = 4 * 1024 * 1024,
     max_redirects: int = 3,
     allowed_types: tuple[str, ...] = DEFAULT_ALLOWED_TYPES,
     timeout: float = 15.0,
     host_spacing: float = 0.0,
-) -> tuple[str, bytes, str]:
-    """Fetch a public HTTPS URL validating DNS/IP on initial request and every redirect hop."""
+) -> tuple[str, bytes, str, str | None, str | None]:
+    """Fetch a public HTTPS URL with SSRF validation on every hop and optional HTTP 304 support."""
     own_client = client is None
     if own_client:
         client = new_safe_client(timeout=timeout)
     uses_pinned = isinstance(getattr(client, "_transport", None), PinnedHTTPTransport)
+    clean_etag = sanitize_http_header_value(etag)
+    clean_lm = sanitize_http_header_value(last_modified)
+    req_headers: dict[str, str] = {}
+    if clean_etag:
+        req_headers["If-None-Match"] = clean_etag
+    if clean_lm:
+        req_headers["If-Modified-Since"] = clean_lm
     current = url
     try:
         for hop in range(max_redirects + 1):
@@ -242,9 +263,13 @@ def safe_fetch(
             current = validate_public_url(current, resolve_dns=not uses_pinned)
             host = (urlsplit(current).hostname or "").lower()
             _pace_host(host, host_spacing)
-            with client.stream(
-                "GET", current, follow_redirects=False, timeout=timeout
-            ) as resp:
+            stream_kwargs: dict = {
+                "follow_redirects": False,
+                "timeout": timeout,
+            }
+            if req_headers:
+                stream_kwargs["headers"] = req_headers
+            with client.stream("GET", current, **stream_kwargs) as resp:
                 if resp.status_code in (301, 302, 303, 307, 308):
                     loc = resp.headers.get("location")
                     if not loc:
@@ -253,6 +278,14 @@ def safe_fetch(
                         raise UnsafeURL("Too many redirects.")
                     current = urljoin(current, loc)
                     continue
+
+                if resp.status_code == 304:
+                    resp_etag = sanitize_http_header_value(resp.headers.get("etag")) or clean_etag
+                    resp_lm = (
+                        sanitize_http_header_value(resp.headers.get("last-modified"))
+                        or clean_lm
+                    )
+                    return current, b"", "304", resp_etag, resp_lm
 
                 resp.raise_for_status()
 
@@ -280,8 +313,73 @@ def safe_fetch(
                     buf.extend(chunk)
                     if len(buf) > max_bytes:
                         raise UnsafeURL("Response exceeds byte limit.")
-                return current, bytes(buf), ctype
+                resp_etag = sanitize_http_header_value(resp.headers.get("etag"))
+                resp_lm = sanitize_http_header_value(resp.headers.get("last-modified"))
+                return current, bytes(buf), ctype, resp_etag, resp_lm
         raise UnsafeURL("Too many redirects.")
     finally:
         if own_client:
             client.close()
+
+
+def safe_fetch(
+    client,
+    url: str,
+    *,
+    max_bytes: int = 4 * 1024 * 1024,
+    max_redirects: int = 3,
+    allowed_types: tuple[str, ...] = DEFAULT_ALLOWED_TYPES,
+    timeout: float = 15.0,
+    host_spacing: float = 0.0,
+) -> tuple[str, bytes, str]:
+    """Fetch a public HTTPS URL validating DNS/IP on initial request and every redirect hop."""
+    final_url, body, ctype, _etag, _lm = _fetch_core(
+        client,
+        url,
+        max_bytes=max_bytes,
+        max_redirects=max_redirects,
+        allowed_types=allowed_types,
+        timeout=timeout,
+        host_spacing=host_spacing,
+    )
+    return final_url, body, ctype
+
+
+_DEFAULT_SAFE_FETCH = safe_fetch
+
+
+def safe_fetch_conditional(
+    client,
+    url: str,
+    *,
+    etag: str | None = None,
+    last_modified: str | None = None,
+    max_bytes: int = 4 * 1024 * 1024,
+    max_redirects: int = 3,
+    allowed_types: tuple[str, ...] = DEFAULT_ALLOWED_TYPES,
+    timeout: float = 15.0,
+    host_spacing: float = 0.0,
+) -> tuple[str, bytes, str, str | None, str | None]:
+    """Conditional SSRF-guarded fetch supporting ETag / If-Modified-Since and HTTP 304."""
+    if safe_fetch is not _DEFAULT_SAFE_FETCH:
+        final_url, body, ctype = safe_fetch(
+            client,
+            url,
+            max_bytes=max_bytes,
+            max_redirects=max_redirects,
+            allowed_types=allowed_types,
+            timeout=timeout,
+            host_spacing=host_spacing,
+        )
+        return final_url, body, ctype, etag, last_modified
+    return _fetch_core(
+        client,
+        url,
+        etag=etag,
+        last_modified=last_modified,
+        max_bytes=max_bytes,
+        max_redirects=max_redirects,
+        allowed_types=allowed_types,
+        timeout=timeout,
+        host_spacing=host_spacing,
+    )

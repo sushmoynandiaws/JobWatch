@@ -410,9 +410,12 @@ def run_topic(topic_id: int, *, trigger: str = "scheduled", client=None) -> dict
             topic_row.last_found = len(new_ids)
             topic_row.total_found = int(topic_row.total_found or 0) + len(new_ids)
 
-    # Phase D: trigger matching under worker.matching_lock if new jobs arrived
+    # Phase D: literal matching first, then reverse vector RAG for semantic-only matches
     if new_ids:
+        from . import vector_rag
+
         worker.match_all()
+        vector_rag.reverse_match_many(new_ids)
 
     return {
         "topic_id": topic_id,
@@ -559,10 +562,13 @@ def live_search(
             run_row.finished = now()
 
     if job_ids:
+        from . import vector_rag
+
         with worker.matching_lock, Session.begin() as tx:
             u = tx.get(User, user_id)
             if u and u.active:
                 worker.alert_matches(tx, u, worker.open_jobs(tx, u.id))
+        vector_rag.reverse_match_many(job_ids)
 
     return {
         "found": len(job_ids),

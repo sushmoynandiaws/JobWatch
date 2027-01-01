@@ -1489,3 +1489,22 @@ dialog::backdrop {
   flex-direction: column;
   gap: 6px;
 }
+.livebanner {
+  width: 100%;
+  margin-bottom: 12px;
+  padding: 11px 16px;
+  border-radius: 14px;
+  border: 1px solid #c4dfd3;
+  background: var(--wash);
+  color: var(--green);
+  font-weight: 600;
+  white-space: normal;
+}
+.livebanner:hover {
+  background: #d4ede1;
+  color: var(--green);
+}
+.livebanner svg {
+  width: 15px;
+  height: 15px;
+}

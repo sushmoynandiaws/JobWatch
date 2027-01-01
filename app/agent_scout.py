@@ -619,6 +619,7 @@ def run_watch(
     queries_used = 0
     pages_read = 0
     jobs_found = 0
+    persisted_ids: list[str] = []
     err_text = None
     run_status = "ok"
     try:
@@ -631,7 +632,8 @@ def run_watch(
         )
         queries_used = int(result.get("queries_used") or 0)
         pages_read = int(result.get("pages_read") or 0)
-        jobs_found = len(result.get("persisted_ids") or [])
+        persisted_ids = list(result.get("persisted_ids") or [])
+        jobs_found = len(persisted_ids)
         err_text = result.get("error")
         run_status = "error" if err_text and not jobs_found else "ok"
     except Exception as exc:  # noqa: BLE001
@@ -656,13 +658,16 @@ def run_watch(
             watch_row.last_status = run_status
             watch_row.last_found = jobs_found
 
-    # Phase D: post-commit matching & auto-reminders serialized under worker.matching_lock
+    # Phase D: literal matching first, then reverse vector RAG for semantic-only matches
     if jobs_found > 0:
+        from . import vector_rag
+
         with worker.matching_lock, Session.begin() as tx:
             u = tx.get(User, user_id)
             if u and u.active:
                 worker.alert_matches(tx, u, worker.open_jobs(tx, u.id))
                 companion.sync_user_auto_reminders(tx, u)
+        vector_rag.reverse_match_many(persisted_ids)
 
     return run_row, watch_row
 

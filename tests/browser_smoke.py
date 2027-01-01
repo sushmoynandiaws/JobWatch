@@ -46,12 +46,14 @@ with sqlite3.connect(temp) as link:
         "capture_events",
         "push_subscriptions",
         "employer_submissions",
+        "user_vectors",
         "tokens",
         "audit",
         "users",
     ):
         link.execute(f"DELETE FROM {table}")
     link.execute("DELETE FROM jobs WHERE scope != 'public'")
+    link.execute("DELETE FROM job_vectors WHERE job_id NOT IN (SELECT id FROM jobs)")
     link.execute("DELETE FROM analysis WHERE job_id NOT IN (SELECT id FROM jobs)")
     link.execute("PRAGMA foreign_keys=ON")
     link.commit()

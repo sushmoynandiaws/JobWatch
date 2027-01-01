@@ -15,6 +15,7 @@ from .sources import DH, FEEDS, LIVE, normalize, today
 log = logging.getLogger("jobwatch")
 MINUTES = max(15, int(os.getenv("SYNC_MINUTES", "30")))
 sync_lock = threading.Lock()
+custom_sync_lock = threading.Lock()
 run_now = threading.Event()
 read_documents = threading.Event()
 matching_lock = threading.Lock()
@@ -136,7 +137,7 @@ def deadline_changed(db, job, old):
 
 
 def save_rows(db, rows):
-    from . import scam_guard
+    from . import live_bus, scam_guard
 
     fresh = []
     for row in rows:
@@ -164,11 +165,105 @@ def save_rows(db, rows):
             if old != (j.deadline, j.closes):
                 deadline_changed(db, j, old)
     db.flush()
+    for j in fresh:
+        live_bus.defer_job(db, j)
     return fresh
 
 
+def sync_custom_sources(stop=None, *, trigger_match: bool = True) -> list[str]:
+    """Poll due admin custom sources using the ML bandit scheduler and ETag/304 support."""
+    from . import bandit_poller, dynamic_sources, net_guard, vector_rag
+    from . import dedup as canonical_dedup
+
+    if not custom_sync_lock.acquire(blocking=False):
+        return []
+    all_new_ids: list[str] = []
+    try:
+        with Session() as db:
+            custom_sources = list(
+                db.scalars(
+                    select(Source).where(
+                        Source.custom.is_(True), Source.enabled.is_(True)
+                    )
+                )
+            )
+        if not custom_sources:
+            return []
+        with net_guard.new_safe_client(
+            timeout=15.0,
+            user_agent="JobWatchBD/0.3 (dynamic source sync)",
+        ) as safe_client:
+            for src in custom_sources:
+                if stop and stop.is_set():
+                    return all_new_ids
+                base_interval = max(15, int(src.interval_min or 60))
+                if not bandit_poller.is_due(src.config, base_interval, src.checked):
+                    continue
+                rows, error = [], None
+                cfg_copy = dict(src.config or {})
+                src_payload = {
+                    "name": src.name,
+                    "kind": src.kind,
+                    "url": src.url or "",
+                    "sector": src.sector or "private",
+                    "config": cfg_copy,
+                }
+                not_modified = False
+                fetch_meta: dict = {}
+                try:
+                    fetched, warnings = dynamic_sources.fetch_custom_source(
+                        safe_client, src_payload
+                    )
+                    fetch_meta = cfg_copy.pop("_fetch_meta", {}) or {}
+                    not_modified = bool(fetch_meta.get("not_modified"))
+                    rows.extend(fetched)
+                    if not_modified:
+                        error = None
+                    elif not rows and warnings:
+                        error = warnings[0][:180]
+                    elif not rows:
+                        error = "No readable vacancies"
+                except Exception as exc:  # noqa: BLE001 - isolate each custom source
+                    cfg_copy.pop("_fetch_meta", None)
+                    error = type(exc).__name__
+
+                src_new_ids: list[str] = []
+                with Session.begin() as db:
+                    for crow in rows:
+                        job, is_new, _merged = canonical_dedup.upsert_canonical_job(
+                            db, crow
+                        )
+                        if job and is_new:
+                            src_new_ids.append(job.id)
+                    row_src = db.get(Source, src.name)
+                    if row_src:
+                        ts = now()
+                        row_src.checked = ts
+                        row_src.error = error
+                        if not not_modified and (not error or rows):
+                            row_src.count = len({r["id"] for r in rows})
+                        if not error:
+                            row_src.success = ts
+                        row_src.config = bandit_poller.record_outcome(
+                            cfg_copy,
+                            new_jobs=len(src_new_ids),
+                            base_interval_min=base_interval,
+                            etag=fetch_meta.get("etag"),
+                            last_modified=fetch_meta.get("last_modified"),
+                            not_modified=not_modified,
+                            current_ts=ts,
+                        )
+                all_new_ids.extend(src_new_ids)
+        if all_new_ids and trigger_match:
+            match_all()
+            vector_rag.reverse_match_many(all_new_ids)
+        return all_new_ids
+    finally:
+        custom_sync_lock.release()
+
+
 def sync(stop=None):
-    from . import dynamic_sources, net_guard
+    from . import vector_rag
 
     if not sync_lock.acquire(blocking=False):
         return
@@ -238,58 +333,6 @@ def sync(stop=None):
                     if row["id"] not in gathered or row["sector"] == "govt":
                         gathered[row["id"]] = row
 
-        # Admin-managed dynamic custom sources use the pinned SSRF-guarded client
-        custom_rows = []
-        with Session() as db:
-            custom_sources = list(
-                db.scalars(
-                    select(Source).where(
-                        Source.custom.is_(True), Source.enabled.is_(True)
-                    )
-                )
-            )
-        if custom_sources:
-            with net_guard.new_safe_client(
-                timeout=15.0,
-                user_agent="JobWatchBD/0.2 (dynamic source sync)",
-            ) as safe_client:
-                for src in custom_sources:
-                    if stop and stop.is_set():
-                        return
-                    interval_sec = max(15, int(src.interval_min or 60)) * 60
-                    if src.checked and now() - src.checked < interval_sec:
-                        continue
-                    rows, error = [], None
-                    cfg_copy = dict(src.config or {})
-                    src_payload = {
-                        "name": src.name,
-                        "kind": src.kind,
-                        "url": src.url or "",
-                        "sector": src.sector or "private",
-                        "config": cfg_copy,
-                    }
-                    try:
-                        fetched, warnings = dynamic_sources.fetch_custom_source(
-                            safe_client, src_payload
-                        )
-                        rows.extend(fetched)
-                        if not rows and warnings:
-                            error = warnings[0][:180]
-                        elif not rows:
-                            error = "No readable vacancies"
-                    except Exception as exc:  # noqa: BLE001 - isolate each custom source
-                        error = type(exc).__name__
-                    with Session.begin() as db:
-                        row_src = db.get(Source, src.name)
-                        if row_src:
-                            row_src.checked = now()
-                            row_src.error = error
-                            row_src.count = len({r["id"] for r in rows})
-                            if cfg_copy != (row_src.config or {}):
-                                row_src.config = dict(cfg_copy)
-                            if not error:
-                                row_src.success = now()
-                    custom_rows.extend(rows)
         dedup_map = {}
         for row in gathered.values():
             key = (
@@ -309,19 +352,22 @@ def sync(stop=None):
                 continue
             if key not in dedup_map or row["grade"]:
                 dedup_map[key] = row
-        from . import dedup as canonical_dedup
 
         with Session.begin() as db:
-            save_rows(db, list(dedup_map.values()))
-            for crow in custom_rows:
-                canonical_dedup.upsert_canonical_job(db, crow)
+            fresh_builtin = save_rows(db, list(dedup_map.values()))
+            fresh_ids = [j.id for j in fresh_builtin]
             db.execute(delete(Token).where(Token.expires <= now()))
+
+        custom_new_ids = sync_custom_sources(stop, trigger_match=False)
         try:
             enrichment.index_topics()
         except Exception as exc:  # noqa: BLE001 - alerts must work during model outages
             log.warning("Enrichment failed: %s", type(exc).__name__)
         read_documents.set()
         match_all()
+        all_new = fresh_ids + custom_new_ids
+        if all_new:
+            vector_rag.reverse_match_many(all_new)
     finally:
         sync_lock.release()
 
@@ -396,6 +442,8 @@ def loop(stop, task):
                 offset = telegram_updates(offset)
             elif task == "notifications":
                 deliver()
+            elif task == "custom_sources":
+                sync_custom_sources(stop)
             elif task == "scout":
                 agent_scout.run_due_watches(stop)
             elif task == "radar":
@@ -408,6 +456,8 @@ def loop(stop, task):
             log.error("%s worker %s", task, type(exc).__name__)
         if task == "sync":
             run_now.wait(MINUTES * 60)
+        elif task == "custom_sources":
+            stop.wait(300)
         elif task == "scout":
             stop.wait(60)
         elif task == "radar":

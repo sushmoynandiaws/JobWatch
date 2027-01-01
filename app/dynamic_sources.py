@@ -585,8 +585,35 @@ def _unwrap_google_alert_url(url: str) -> str:
     return url
 
 
+def _bandit_headers(config: dict) -> tuple[str | None, str | None]:
+    bandit = config.get("_bandit") if isinstance(config.get("_bandit"), dict) else {}
+    return bandit.get("etag"), bandit.get("last_modified")
+
+
+def _record_fetch_meta(
+    config: dict,
+    *,
+    etag: str | None,
+    last_modified: str | None,
+    not_modified: bool,
+) -> None:
+    config["_fetch_meta"] = {
+        "etag": etag,
+        "last_modified": last_modified,
+        "not_modified": not_modified,
+    }
+
+
 def _fetch_rss(client, name: str, url: str, sector: str, config: dict):
-    final_url, body, _ = net_guard.safe_fetch(client, url)
+    etag, lm = _bandit_headers(config)
+    final_url, body, ctype, resp_etag, resp_lm = net_guard.safe_fetch_conditional(
+        client, url, etag=etag, last_modified=lm
+    )
+    _record_fetch_meta(
+        config, etag=resp_etag, last_modified=resp_lm, not_modified=(ctype == "304")
+    )
+    if ctype == "304":
+        return [], []
     root = _safe_xml_root(body)
     rows: list[dict] = []
     warnings: list[str] = []
@@ -666,7 +693,15 @@ def _fetch_rss(client, name: str, url: str, sector: str, config: dict):
 
 
 def _fetch_sitemap(client, name: str, url: str, sector: str, config: dict):
-    _, body, _ = net_guard.safe_fetch(client, url)
+    etag, lm = _bandit_headers(config)
+    _, body, ctype, resp_etag, resp_lm = net_guard.safe_fetch_conditional(
+        client, url, etag=etag, last_modified=lm
+    )
+    _record_fetch_meta(
+        config, etag=resp_etag, last_modified=resp_lm, not_modified=(ctype == "304")
+    )
+    if ctype == "304":
+        return [], []
     root = _safe_xml_root(body)
     warnings: list[str] = []
     locs: list[str] = []
@@ -807,7 +842,15 @@ def _fetch_telegram_channel(client, name: str, sector: str, config: dict):
             "Invalid Telegram channel username (use 4-64 letters, digits, or underscores)."
         )
     preview_url = f"https://t.me/s/{raw_ch}"
-    _, body, _ = net_guard.safe_fetch(client, preview_url)
+    etag, lm = _bandit_headers(config)
+    _, body, ctype, resp_etag, resp_lm = net_guard.safe_fetch_conditional(
+        client, preview_url, etag=etag, last_modified=lm
+    )
+    _record_fetch_meta(
+        config, etag=resp_etag, last_modified=resp_lm, not_modified=(ctype == "304")
+    )
+    if ctype == "304":
+        return [], []
     soup = BeautifulSoup(body.decode("utf-8", errors="replace"), "html.parser")
 
     try:
@@ -951,7 +994,15 @@ def fetch_custom_source(
     if kind == "sitemap":
         return _fetch_sitemap(client, name, url, sector, config)
     if kind == "ai_page":
-        final_url, body, _ = net_guard.safe_fetch(client, url)
+        etag, lm = _bandit_headers(config)
+        final_url, body, ctype, resp_etag, resp_lm = net_guard.safe_fetch_conditional(
+            client, url, etag=etag, last_modified=lm
+        )
+        _record_fetch_meta(
+            config, etag=resp_etag, last_modified=resp_lm, not_modified=(ctype == "304")
+        )
+        if ctype == "304":
+            return [], []
         return extract_from_html_page(
             final_url,
             body,
@@ -964,7 +1015,9 @@ def fetch_custom_source(
     if kind == "search_query":
         return _fetch_search_query(client, name, sector, config, db=db)
     if kind == "ats":
-        return structured_jobs.fetch_ats_jobs(
+        etag, lm = _bandit_headers(config)
+        fetch_meta: dict = {}
+        rows, warns = structured_jobs.fetch_ats_jobs(
             client,
             str(config.get("provider") or ""),
             str(config.get("board_token") or ""),
@@ -973,7 +1026,13 @@ def fetch_custom_source(
             location_filter=str(
                 config.get("location_filter") or "bangladesh,dhaka,remote,anywhere"
             ),
+            etag=etag,
+            last_modified=lm,
+            fetch_meta=fetch_meta,
         )
+        if fetch_meta:
+            config["_fetch_meta"] = fetch_meta
+        return rows, warns
     if kind == "telegram_channel":
         return _fetch_telegram_channel(client, name, sector, config)
     raise ValueError(f"Unsupported dynamic source kind: {kind}")

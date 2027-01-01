@@ -139,6 +139,8 @@ export type SourceItem = {
   interval_min?: number;
   custom?: boolean;
   config?: Record<string, unknown>;
+  next_due?: number | null;
+  bandit_rate?: number | null;
 };
 export type SubmissionItem = {
   id: number;
@@ -305,7 +307,12 @@ export type State = {
   plans: Plan[];
   minutes: number;
   syncing: boolean;
-  ai: { gateway: string; indexed: number };
+  ai: {
+    gateway: string;
+    indexed: number;
+    vector_jobs?: number;
+    vector_backend?: string;
+  };
   config: {
     email: boolean;
     telegram: boolean;
@@ -316,6 +323,10 @@ export type State = {
     search_provider?: string;
     search_providers?: string[];
     radar_enabled?: boolean;
+    vector_rag?: boolean;
+    live_sse?: boolean;
+    exa_webhook?: boolean;
+    websub?: boolean;
   };
   clipper_configured?: boolean;
   sources: SourceItem[];

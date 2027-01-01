@@ -502,6 +502,8 @@ def allowed(user, plan, channel):
 
 
 def notify(db, user, key, kind, title, body, job=None, external=True):
+    from . import live_bus
+
     if db.scalar(select(Notice.id).where(Notice.user_id == user.id, Notice.key == key)):
         return
     n = Notice(
@@ -514,6 +516,7 @@ def notify(db, user, key, kind, title, body, job=None, external=True):
     )
     db.add(n)
     db.flush()
+    live_bus.defer_notice(db, user.id, n)
     if external:
         plan = db.get(Plan, effective(user))
         for channel, ready in configured().items():

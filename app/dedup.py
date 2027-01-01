@@ -303,6 +303,8 @@ def upsert_canonical_job(db, row: dict) -> tuple[Job | None, bool, bool]:
         return match, False, True
 
     # 3. Insert new canonical public job
+    from . import live_bus
+
     clean = {k: v for k, v in row.items() if hasattr(Job, k)}
     clean["scope"] = "public"
     clean["owner_id"] = None
@@ -312,4 +314,5 @@ def upsert_canonical_job(db, row: dict) -> tuple[Job | None, bool, bool]:
     job = Job(**clean)
     db.add(job)
     db.flush()
+    live_bus.defer_job(db, job)
     return job, True, False

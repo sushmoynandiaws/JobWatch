@@ -963,6 +963,26 @@ export function Admin({
               : ""}{" "}
             · {s.error || "OK"} · {s.checked ? datetime(s.checked) : "—"}
           </small>
+          {s.custom &&
+            (typeof s.bandit_rate === "number" || Boolean(s.next_due)) && (
+              <small className="green">
+                {typeof s.bandit_rate === "number" && (
+                  <>
+                    {t("ব্যান্ডিট হার", "Bandit hit rate")}:{" "}
+                    {t(
+                      toBnDigits(Math.round(s.bandit_rate * 100)) + "%",
+                      Math.round(s.bandit_rate * 100) + "%",
+                    )}
+                  </>
+                )}
+                {typeof s.bandit_rate === "number" && s.next_due ? " · " : ""}
+                {s.next_due && (
+                  <>
+                    {t("পরবর্তী চেক", "Next check")}: {datetime(s.next_due)}
+                  </>
+                )}
+              </small>
+            )}
         </div>
         <div className="watchactions">
           <button
@@ -1620,6 +1640,61 @@ export function Admin({
         )}
         {tab === "activity" && (
           <div className="panel form">
+            <div>
+              <h3>
+                {t(
+                  "রিয়েল-টাইম পুশ ও ভেক্টর RAG",
+                  "Real-Time Push & Vector RAG",
+                )}
+              </h3>
+              <div className="statgrid">
+                <div className="statcard">
+                  <small>
+                    {t("রিভার্স ভেক্টর RAG", "Reverse Vector RAG")}
+                  </small>
+                  <strong className={state.config.vector_rag ? "green" : ""}>
+                    {state.config.vector_rag
+                      ? t(
+                          `${toBnDigits(state.ai.vector_jobs ?? 0)}টি চাকরি`,
+                          `${state.ai.vector_jobs ?? 0} jobs`,
+                        ) +
+                        (state.ai.vector_backend
+                          ? " · " + state.ai.vector_backend
+                          : "")
+                      : t("বন্ধ", "Off")}
+                  </strong>
+                </div>
+                <div className="statcard">
+                  <small>{t("লাইভ SSE", "Live SSE")}</small>
+                  <strong
+                    className={state.config.live_sse !== false ? "green" : ""}
+                  >
+                    {state.config.live_sse !== false
+                      ? t("চালু", "Ready")
+                      : t("বন্ধ", "Off")}
+                  </strong>
+                </div>
+                <div className="statcard">
+                  <small>
+                    {t("Exa মনিটর ওয়েবহুক", "Exa Monitors Webhook")}
+                  </small>
+                  <strong className={state.config.exa_webhook ? "green" : ""}>
+                    {state.config.exa_webhook
+                      ? t("চালু", "Ready")
+                      : t("অপ্রস্তুত", "Off")}
+                  </strong>
+                </div>
+                <div className="statcard">
+                  <small>{t("W3C ওয়েবসাব", "W3C WebSub")}</small>
+                  <strong className={state.config.websub ? "green" : ""}>
+                    {state.config.websub
+                      ? t("চালু", "Ready")
+                      : t("অপ্রস্তুত", "Off")}
+                  </strong>
+                </div>
+              </div>
+            </div>
+            <hr />
             {info?.scout_stats && (
               <>
                 <h3>

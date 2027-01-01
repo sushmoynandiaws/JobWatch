@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import binascii
 import hashlib
@@ -16,8 +17,13 @@ from urllib.parse import urlencode, urlsplit
 import httpx
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import (
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import delete, func, select, text, update
@@ -25,19 +31,23 @@ from sqlalchemy.exc import IntegrityError
 
 from . import (
     agent_scout,
+    bandit_poller,
     career_ai,
     companion,
     dedup,
     dynamic_sources,
     enrichment,
     gateway,
+    live_bus,
     messaging,
     net_guard,
+    push_bridges,
     radar,
     scam_guard,
     search_providers,
     social_capture,
     structured_jobs,
+    vector_rag,
     worker,
 )
 from .db import (
@@ -48,6 +58,7 @@ from .db import (
     Delivery,
     EmployerSubmission,
     Job,
+    JobVector,
     Notice,
     Plan,
     PushSubscription,
@@ -61,6 +72,7 @@ from .db import (
     User,
     effective,
     fields,
+    has_pgvector,
     init,
     now,
 )
@@ -102,6 +114,7 @@ async def lifespan(app):
     if os.getenv("WORKERS", "1") == "1":
         for name in (
             "sync",
+            "custom_sources",
             "documents",
             "telegram",
             "notifications",
@@ -167,12 +180,27 @@ async def protect(req: Request, call_next):
         )
 
     is_hmac_webhook = bool(
-        req.url.path == "/api/webhooks/ingest"
-        and req.method == "POST"
+        req.method == "POST"
         and not origin
-        and bool(
-            req.headers.get("x-jobwatch-signature")
-            or req.headers.get("x-jobwatch-secret")
+        and (
+            (
+                req.url.path == "/api/webhooks/ingest"
+                and bool(
+                    req.headers.get("x-jobwatch-signature")
+                    or req.headers.get("x-jobwatch-secret")
+                )
+            )
+            or (
+                req.url.path == "/api/webhooks/exa"
+                and bool(req.headers.get("exa-signature"))
+            )
+            or (
+                req.url.path == "/api/webhooks/websub"
+                and bool(
+                    req.headers.get("x-hub-signature-256")
+                    or req.headers.get("x-hub-signature")
+                )
+            )
         )
     )
     if req.method not in ("HEAD", "GET", "OPTIONS") and not is_hmac_webhook:
@@ -187,7 +215,7 @@ async def protect(req: Request, call_next):
     if is_ext_capture:
         res.headers["Access-Control-Allow-Origin"] = origin
         res.headers["Vary"] = "Origin"
-    if req.url.path.startswith("/api"):
+    if req.url.path.startswith("/api") and req.url.path != "/api/stream":
         res.headers["Cache-Control"] = "no-store"
     res.headers["Content-Security-Policy"] = (
         "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
@@ -552,6 +580,7 @@ def profile(p: Profile, u=AUTH, db=DB):
         if p.auto_remind:
             companion.sync_user_auto_reminders(db, u)
         db.commit()
+    vector_rag.sync_user_vector_async(u.id)
     return {"ok": True}
 
 
@@ -877,7 +906,9 @@ def source_dict(s):
         s,
         "name url count checked success error kind enabled sector interval_min config custom created_by",
     )
-    out["config"] = out["config"] or {}
+    raw_cfg = out["config"] or {}
+    out.update(bandit_poller.bandit_summary(raw_cfg))
+    out["config"] = {k: v for k, v in raw_cfg.items() if k != "_bandit"}
     return out
 
 
@@ -1045,6 +1076,10 @@ def state(u=OPTIONAL, db=DB):
             "search_provider": search_prov,
             "search_providers": search_providers.active_providers(),
             "radar_enabled": search_ok,
+            "vector_rag": bool(vector_rag.embeddings_url()),
+            "live_sse": True,
+            "exa_webhook": bool((os.getenv("EXA_WEBHOOK_SECRET") or "").strip()),
+            "websub": bool((os.getenv("WEBSUB_SECRET") or "").strip()),
         },
         subjects=list(GROUPS),
         plans=plan_info(db),
@@ -1054,8 +1089,58 @@ def state(u=OPTIONAL, db=DB):
         ai={
             "gateway": gateway.provider(),
             "indexed": sum(bool(j.analysis and j.analysis.topics) for j in jobs),
+            "vector_jobs": int(db.scalar(select(func.count(JobVector.job_id))) or 0),
+            "vector_backend": "pgvector" if has_pgvector() else "numpy",
         },
         jobs=[serialize_job(j, u) for j in jobs],
+    )
+
+
+@app.get("/api/stream")
+async def stream_events(req: Request):
+    user_id: int | None = None
+    raw_cookie = req.cookies.get(COOKIE, "")
+    if raw_cookie:
+        with Session() as db:
+            t = db.get(Token, messaging.digest(raw_cookie))
+            if t and t.kind == "session" and t.expires > now():
+                u = db.get(User, t.user_id)
+                if u and u.active:
+                    user_id = u.id
+    client_key = (
+        f"u:{user_id}"
+        if user_id is not None
+        else f"ip:{req.client.host if req.client else 'unknown'}"
+    )
+    try:
+        queue, unsubscribe = live_bus.register(user_id, client_key)
+    except live_bus.TooManySubscribers as exc:
+        raise HTTPException(429, str(exc))
+
+    async def event_gen():
+        try:
+            yield f"event: ready\ndata: {json.dumps({'ok': True, 'user': user_id is not None})}\n\n"
+            while True:
+                if await req.is_disconnected():
+                    break
+                try:
+                    ev_name, payload = await asyncio.wait_for(queue.get(), timeout=25.0)
+                    yield f"event: {ev_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                except TimeoutError:
+                    yield ": keepalive\n\n"
+        except asyncio.CancelledError:
+            pass
+        finally:
+            unsubscribe()
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 
@@ -1134,6 +1219,7 @@ def create_watch(data: WatchCreate, u=AUTH, db=DB):
     )
     db.add(w)
     db.commit()
+    vector_rag.sync_user_vector_async(u.id)
     return {"ok": True, "watch": watch_dict(w)}
 
 
@@ -1161,6 +1247,7 @@ def update_watch(wid: int, data: WatchUpdate, u=AUTH, db=DB):
     if data.enabled is not None:
         w.enabled = data.enabled
     db.commit()
+    vector_rag.sync_user_vector_async(u.id)
     return {"ok": True, "watch": watch_dict(w)}
 
 
@@ -1174,6 +1261,7 @@ def delete_watch(wid: int, u=AUTH, db=DB):
     )
     db.delete(w)
     db.commit()
+    vector_rag.sync_user_vector_async(u.id)
     return {"ok": True}
 
 
@@ -1466,33 +1554,52 @@ def _parse_social_webhook_item(item: dict) -> dict | None:
     return row
 
 
-@app.post("/api/webhooks/ingest")
-async def webhook_ingest(req: Request):
-    limit(("webhook", req.client.host), 60, 60)
-    secret_key = (os.getenv("INGEST_WEBHOOK_SECRET") or "").strip()
-    if not secret_key:
-        raise HTTPException(503, "Webhook ingest is not configured on this server.")
-    raw_body = await req.body()
-    if len(raw_body) > 256 * 1024:
-        raise HTTPException(413, "Webhook payload too large.")
+def _run_post_ingest_matching(new_ids: list[str]) -> None:
+    if not new_ids:
+        return
+    worker.match_all()
+    vector_rag.reverse_match_many(new_ids)
 
-    sig_hdr = (req.headers.get("x-jobwatch-signature") or "").strip()
-    secret_hdr = (req.headers.get("x-jobwatch-secret") or "").strip()
-    expected = (
-        "sha256="
-        + hmac.new(secret_key.encode(), raw_body, hashlib.sha256).hexdigest()
-    )
-    sig_ok = bool(sig_hdr) and hmac.compare_digest(sig_hdr, expected)
-    secret_ok = bool(secret_hdr) and hmac.compare_digest(secret_hdr, secret_key)
-    if not (sig_ok or secret_ok):
-        raise HTTPException(401, "Invalid webhook signature.")
 
+def _process_webhook_ingest(payload: dict) -> tuple[dict, list[str]]:
+    # Mode C: Firecrawl /monitor & changedetection.io diff payloads
     try:
-        payload = json.loads(raw_body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise HTTPException(400, "Invalid JSON payload.")
-    if not isinstance(payload, dict):
-        raise HTTPException(400, "Expected JSON object payload.")
+        diff_items = push_bridges.extract_diff_items(payload)
+    except net_guard.UnsafeURL as exc:
+        raise HTTPException(400, str(exc))
+    if diff_items is not None:
+        rows_to_save = []
+        scams_blocked = 0
+        for item in diff_items:
+            if item.get("_scam"):
+                scams_blocked += 1
+            else:
+                rows_to_save.append(item)
+        ingested = 0
+        merged = 0
+        new_ids: list[str] = []
+        job_ids: list[str] = []
+        with Session.begin() as db:
+            for row in rows_to_save:
+                job, is_new, was_merged = dedup.upsert_canonical_job(db, row)
+                if not job:
+                    continue
+                job_ids.append(job.id)
+                if is_new:
+                    ingested += 1
+                    new_ids.append(job.id)
+                elif was_merged:
+                    merged += 1
+        return (
+            {
+                "ok": True,
+                "ingested": ingested,
+                "merged": merged,
+                "scams_blocked": scams_blocked,
+                "job_ids": job_ids,
+            },
+            new_ids,
+        )
 
     # Mode B: Apify run-succeeded webhook -> fetch dataset items outside DB write lock.
     raw_items: list[dict] | None = None
@@ -1541,25 +1648,30 @@ async def webhook_ingest(req: Request):
 
         ingested = 0
         merged = 0
+        new_ids = []
         job_ids = []
         with Session.begin() as db:
             for row in rows_to_save:
                 job, is_new, was_merged = dedup.upsert_canonical_job(db, row)
+                if not job:
+                    continue
                 job_ids.append(job.id)
                 if is_new:
                     ingested += 1
+                    new_ids.append(job.id)
                 elif was_merged:
                     merged += 1
-        if ingested:
-            worker.match_all()
-        return {
-            "ok": True,
-            "ingested": ingested,
-            "merged": merged,
-            "skipped": skipped,
-            "scams_blocked": scams_blocked,
-            "job_ids": job_ids,
-        }
+        return (
+            {
+                "ok": True,
+                "ingested": ingested,
+                "merged": merged,
+                "skipped": skipped,
+                "scams_blocked": scams_blocked,
+                "job_ids": job_ids,
+            },
+            new_ids,
+        )
 
     # Mode A: Structured single-job webhook payload (existing contract).
     title = str(payload.get("title") or "").strip()
@@ -1609,8 +1721,186 @@ async def webhook_ingest(req: Request):
     row["scam_flags"] = verdict["flags"]
 
     with Session.begin() as db:
-        job, _is_new, was_merged = dedup.upsert_canonical_job(db, row)
-    return {"ok": True, "job_id": job.id, "merged": was_merged}
+        job, is_new, was_merged = dedup.upsert_canonical_job(db, row)
+    new_ids = [job.id] if job and is_new else []
+    return {"ok": True, "job_id": job.id, "merged": was_merged}, new_ids
+
+
+@app.post("/api/webhooks/ingest")
+async def webhook_ingest(req: Request, bg: BackgroundTasks):
+    limit(("webhook", req.client.host), 60, 60)
+    secret_key = (os.getenv("INGEST_WEBHOOK_SECRET") or "").strip()
+    if not secret_key:
+        raise HTTPException(503, "Webhook ingest is not configured on this server.")
+    raw_body = await req.body()
+    if len(raw_body) > 256 * 1024:
+        raise HTTPException(413, "Webhook payload too large.")
+
+    sig_hdr = (req.headers.get("x-jobwatch-signature") or "").strip()
+    secret_hdr = (req.headers.get("x-jobwatch-secret") or "").strip()
+    expected = (
+        "sha256="
+        + hmac.new(secret_key.encode(), raw_body, hashlib.sha256).hexdigest()
+    )
+    sig_ok = bool(sig_hdr) and hmac.compare_digest(sig_hdr, expected)
+    secret_ok = bool(secret_hdr) and hmac.compare_digest(secret_hdr, secret_key)
+    if not (sig_ok or secret_ok):
+        raise HTTPException(401, "Invalid webhook signature.")
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(400, "Invalid JSON payload.")
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Expected JSON object payload.")
+
+    resp_dict, new_ids = await asyncio.to_thread(_process_webhook_ingest, payload)
+    if new_ids:
+        bg.add_task(_run_post_ingest_matching, new_ids)
+    return resp_dict
+
+
+_WEBSUB_SELF_LINK_RE = re.compile(
+    r'<([^>]+)>\s*;\s*[^,]*\brel\s*=\s*"?self"?', re.IGNORECASE
+)
+
+
+def _process_webhook_exa(payload: dict) -> tuple[dict, list[str]]:
+    # Extract outside any DB write lock
+    rows = push_bridges.parse_exa_event(payload)
+    ingested = 0
+    merged = 0
+    new_ids: list[str] = []
+    job_ids: list[str] = []
+    if rows:
+        with Session.begin() as db:
+            for row in rows:
+                job, is_new, was_merged = dedup.upsert_canonical_job(db, row)
+                if not job:
+                    continue
+                job_ids.append(job.id)
+                if is_new:
+                    ingested += 1
+                    new_ids.append(job.id)
+                elif was_merged:
+                    merged += 1
+    return (
+        {"ok": True, "ingested": ingested, "merged": merged, "job_ids": job_ids},
+        new_ids,
+    )
+
+
+@app.post("/api/webhooks/exa")
+async def webhook_exa(req: Request, bg: BackgroundTasks):
+    limit(("webhook-exa", req.client.host), 60, 60)
+    secret_key = (os.getenv("EXA_WEBHOOK_SECRET") or "").strip()
+    if not secret_key:
+        raise HTTPException(503, "Exa webhook is not configured on this server.")
+    raw_body = await req.body()
+    if len(raw_body) > 512 * 1024:
+        raise HTTPException(413, "Exa webhook payload too large.")
+    sig_hdr = (req.headers.get("exa-signature") or "").strip()
+    if not push_bridges.verify_exa_signature(raw_body, sig_hdr, secret_key):
+        raise HTTPException(401, "Invalid or expired Exa webhook signature.")
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(400, "Invalid JSON payload.")
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Expected JSON object payload.")
+
+    resp_dict, new_ids = await asyncio.to_thread(_process_webhook_exa, payload)
+    if new_ids:
+        bg.add_task(_run_post_ingest_matching, new_ids)
+    return resp_dict
+
+
+@app.get("/api/webhooks/websub")
+def webhook_websub_verify(req: Request, db=DB):
+    limit(("websub-get", req.client.host), 30, 60)
+    secret_key = (os.getenv("WEBSUB_SECRET") or "").strip()
+    if not secret_key:
+        raise HTTPException(503, "WebSub is not configured on this server.")
+    hub_mode = (req.query_params.get("hub.mode") or "").strip()
+    hub_topic = (req.query_params.get("hub.topic") or "").strip()
+    hub_challenge = req.query_params.get("hub.challenge") or ""
+    if (
+        hub_mode not in ("subscribe", "unsubscribe")
+        or not hub_topic
+        or not hub_challenge
+        or len(hub_challenge) > 512
+    ):
+        raise HTTPException(400, "Invalid WebSub verification parameters.")
+    topic_canon = dedup.canonical_url(hub_topic)
+    matched = False
+    for src in db.scalars(select(Source).where(Source.enabled.is_(True))):
+        if src.url and (
+            src.url.strip() == hub_topic
+            or dedup.canonical_url(src.url) == topic_canon
+        ):
+            matched = True
+            break
+    if not matched:
+        raise HTTPException(404, "Topic is not a registered active source.")
+    return PlainTextResponse(hub_challenge, status_code=200)
+
+
+def _process_webhook_websub(
+    raw_body: bytes, link_hdr: str, query_topic: str
+) -> list[str]:
+    m_self = _WEBSUB_SELF_LINK_RE.search(link_hdr)
+    topic_url = (m_self.group(1).strip() if m_self else "") or query_topic
+    source_name = "WebSub Feed"
+    sector = "private"
+    if topic_url:
+        topic_canon = dedup.canonical_url(topic_url)
+        with Session() as rdb:
+            for src in rdb.scalars(select(Source)):
+                if src.url and (
+                    src.url.strip() == topic_url
+                    or dedup.canonical_url(src.url) == topic_canon
+                ):
+                    source_name = src.name
+                    sector = src.sector or "private"
+                    break
+
+    try:
+        rows = push_bridges.parse_websub_feed(raw_body, topic_url, source_name, sector)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+    new_ids: list[str] = []
+    if rows:
+        with Session.begin() as db:
+            for row in rows:
+                job, is_new, _merged = dedup.upsert_canonical_job(db, row)
+                if job and is_new:
+                    new_ids.append(job.id)
+    return new_ids
+
+
+@app.post("/api/webhooks/websub")
+async def webhook_websub_push(req: Request, bg: BackgroundTasks):
+    limit(("websub-post", req.client.host), 60, 60)
+    secret_key = (os.getenv("WEBSUB_SECRET") or "").strip()
+    if not secret_key:
+        raise HTTPException(503, "WebSub is not configured on this server.")
+    raw_body = await req.body()
+    if len(raw_body) > 1024 * 1024:
+        raise HTTPException(413, "WebSub payload too large.")
+    sig_256 = (req.headers.get("x-hub-signature-256") or "").strip()
+    sig_1 = (req.headers.get("x-hub-signature") or "").strip()
+    if not push_bridges.verify_hub_signature(raw_body, sig_256, sig_1, secret_key):
+        raise HTTPException(403, "Invalid WebSub hub signature.")
+
+    link_hdr = req.headers.get("link") or ""
+    query_topic = (req.query_params.get("topic") or "").strip()
+    new_ids = await asyncio.to_thread(
+        _process_webhook_websub, raw_body, link_hdr, query_topic
+    )
+    if new_ids:
+        bg.add_task(_run_post_ingest_matching, new_ids)
+    return Response(status_code=202)
 
 
 @app.post("/api/capture")
@@ -1674,6 +1964,7 @@ def delete_personal_job(jid: str, u=AUTH, db=DB):
     db.execute(delete(Reminder).where(Reminder.job_id == jid))
     db.execute(delete(Saved).where(Saved.job_id == jid))
     db.execute(delete(SocialSubmission).where(SocialSubmission.job_id == jid))
+    db.execute(delete(JobVector).where(JobVector.job_id == jid))
     db.delete(j)
     db.commit()
     return {"ok": True}
@@ -1974,6 +2265,7 @@ def review_employer_submission(
         )
         db.commit()
         worker.match_all()
+        vector_rag.reverse_match_many([job.id])
         return {"ok": True, "status": "approved", "public_job_id": job.id}
 
     sub.status = "rejected"
@@ -2217,6 +2509,8 @@ def review_submission(
             )
         )
         db.commit()
+        worker.match_all()
+        vector_rag.reverse_match_many([pub.id])
         return {"ok": True, "status": "approved", "public_job_id": pub.id}
     sub.status = "rejected"
     sub.reviewed_by = u.email

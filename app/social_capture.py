@@ -640,6 +640,7 @@ def approve_submission(db, submission: SocialSubmission, admin_email: str) -> Jo
         orig.url or "", source="Community Verified", origin_kind="community"
     )
     pub = db.get(Job, pub_id)
+    is_new_pub = pub is None
     if not pub:
         pub = Job(
             id=pub_id,
@@ -688,4 +689,8 @@ def approve_submission(db, submission: SocialSubmission, admin_email: str) -> Jo
     submission.reviewed_by = admin_email
     submission.reviewed_at = ts
     db.flush()
+    if is_new_pub:
+        from . import live_bus
+
+        live_bus.defer_job(db, pub)
     return pub

@@ -63,6 +63,22 @@ Session = sessionmaker(engine, expire_on_commit=False)
 Base = declarative_base()
 
 
+@event.listens_for(Session, "after_commit")
+def _dispatch_live_events(session):
+    events = session.info.pop("_live_events", None)
+    if not events:
+        return
+    from . import live_bus
+
+    for ev in events:
+        live_bus.publish_event(ev)
+
+
+@event.listens_for(Session, "after_rollback")
+def _discard_live_events(session):
+    session.info.pop("_live_events", None)
+
+
 def now():
     return int(time.time())
 
@@ -366,6 +382,26 @@ class EmployerSubmission(Base):
     created = Column(Integer, default=now)
 
 
+class JobVector(Base):
+    __tablename__ = "job_vectors"
+    job_id = Column(
+        ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True
+    )
+    fingerprint = Column(String, nullable=False)
+    vec_json = Column(JSON, default=list)
+    updated = Column(Integer, default=now)
+
+
+class UserVector(Base):
+    __tablename__ = "user_vectors"
+    user_id = Column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    fingerprint = Column(String, nullable=False)
+    vec_json = Column(JSON, default=list)
+    updated = Column(Integer, default=now)
+
+
 DEFAULT_RADAR_TOPICS = (
     {
         "name": "Govt & Teletalk Circulars",
@@ -435,6 +471,94 @@ FREE_DEFAULTS = {
     "auto_reminders": False,
     "briefings": False,
 }
+
+
+_pgvector_cache: dict[str, bool] = {}
+
+
+def has_pgvector(bind=None) -> bool:
+    """Return True if PostgreSQL pgvector extension is active on the engine (cached per URL)."""
+    target = bind or engine
+    key = str(target.url)
+    if key in _pgvector_cache:
+        return _pgvector_cache[key]
+    if target.dialect.name != "postgresql":
+        _pgvector_cache[key] = False
+        return False
+    try:
+        with target.connect() as conn:
+            active = bool(
+                conn.scalar(
+                    text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
+                )
+            )
+    except Exception:  # noqa: BLE001 - degrade gracefully when pg_extension is restricted
+        active = False
+    _pgvector_cache[key] = active
+    return active
+
+
+def _ensure_pgvector(target) -> bool:
+    """Enable pgvector and add native 768-dim HNSW vector columns/indexes on PostgreSQL."""
+    key = str(target.url)
+    if target.dialect.name != "postgresql":
+        _pgvector_cache[key] = False
+        return False
+    active = False
+    try:
+        with target.begin() as conn:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            active = bool(
+                conn.scalar(
+                    text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
+                )
+            )
+    except Exception:  # noqa: BLE001 - restricted PG role degrades cleanly to vec_json
+        try:
+            with target.connect() as conn:
+                active = bool(
+                    conn.scalar(
+                        text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
+                    )
+                )
+        except Exception:  # noqa: BLE001
+            active = False
+    _pgvector_cache[key] = active
+    if not active:
+        return False
+
+    insp = inspect(target)
+    existing = set(insp.get_table_names())
+    try:
+        with target.begin() as conn:
+            if "job_vectors" in existing:
+                conn.execute(
+                    text(
+                        "ALTER TABLE job_vectors ADD COLUMN IF NOT EXISTS embedding vector(768)"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_job_vectors_hnsw "
+                        "ON job_vectors USING hnsw (embedding vector_cosine_ops)"
+                    )
+                )
+            if "user_vectors" in existing:
+                conn.execute(
+                    text(
+                        "ALTER TABLE user_vectors ADD COLUMN IF NOT EXISTS embedding vector(768)"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_user_vectors_hnsw "
+                        "ON user_vectors USING hnsw (embedding vector_cosine_ops)"
+                    )
+                )
+    except Exception:  # noqa: BLE001 - fall back cleanly to vec_json if DDL is denied
+        _pgvector_cache[key] = False
+        return False
+    return True
 
 
 def migrate(bind=None):
@@ -513,6 +637,8 @@ def migrate(bind=None):
                 text("UPDATE saved SET updated = :ts WHERE updated IS NULL"),
                 {"ts": now()},
             )
+    if not is_sqlite:
+        _ensure_pgvector(target)
     return added
 
 
@@ -520,6 +646,8 @@ def init(bind=None):
     target = bind or engine
     added = migrate(target)
     Base.metadata.create_all(target)
+    if target.dialect.name == "postgresql":
+        _ensure_pgvector(target)
     session_factory = (
         Session if bind is None else sessionmaker(target, expire_on_commit=False)
     )

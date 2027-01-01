@@ -206,14 +206,10 @@ def extract_jsonld_jobs(
         item_url = page_url
         if raw_url and not any(ch.isspace() or ord(ch) < 32 for ch in raw_url):
             candidate = urljoin(page_url, raw_url).split("#", 1)[0]
-            cand_parts = urlsplit(candidate)
-            if (
-                cand_parts.scheme.lower() == "https"
-                and cand_parts.hostname
-                and cand_parts.username is None
-                and cand_parts.password is None
-            ):
-                item_url = candidate
+            try:
+                item_url = net_guard.validate_public_url(candidate, resolve_dns=False)
+            except net_guard.UnsafeURL:
+                item_url = page_url
 
         info_parts = [x for x in (salary, desc[:260]) if x]
         info = " · ".join(info_parts)[:350]
@@ -280,6 +276,9 @@ def fetch_ats_jobs(
     source_name: str,
     sector: str = "private",
     location_filter: str = "bangladesh,dhaka,remote,anywhere",
+    etag: str | None = None,
+    last_modified: str | None = None,
+    fetch_meta: dict | None = None,
 ) -> tuple[list[dict], list[str]]:
     """Fetch open roles from public Greenhouse, Lever, Ashby, or Workable JSON boards."""
     provider = (ats_provider or "").strip().lower()
@@ -300,9 +299,21 @@ def fetch_ats_jobs(
     else:
         api_url = f"https://apply.workable.com/api/v1/widget/accounts/{token}"
 
-    _, body, _ = net_guard.safe_fetch(
-        client, api_url, allowed_types=("application/json",)
+    _, body, ctype, resp_etag, resp_lm = net_guard.safe_fetch_conditional(
+        client,
+        api_url,
+        etag=etag,
+        last_modified=last_modified,
+        allowed_types=("application/json",),
     )
+    if fetch_meta is not None:
+        fetch_meta.update(
+            etag=resp_etag,
+            last_modified=resp_lm,
+            not_modified=(ctype == "304"),
+        )
+    if ctype == "304":
+        return [], []
     try:
         payload = json.loads(body.decode("utf-8", errors="replace"))
     except (json.JSONDecodeError, ValueError) as exc:

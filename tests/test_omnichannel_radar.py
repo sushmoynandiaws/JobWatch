@@ -497,6 +497,14 @@ def test_exa_serper_freshness_and_multi_provider_failover(monkeypatch):
     assert not cached2 and used_prov2 == "exa"
     assert "Full Exa bundled page text" in hits2[0]["content"]
 
+    # Single SEARCH_PROVIDERS entry may reuse generic SEARCH_API_KEY
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    monkeypatch.setenv("SEARCH_PROVIDERS", "exa")
+    monkeypatch.setenv("SEARCH_PROVIDER", "off")
+    monkeypatch.setenv("SEARCH_API_KEY", "exa-via-generic")
+    assert search_providers.configured() == (True, "exa")
+    assert search_providers.active_providers() == ["exa"]
+
 
 # ---------------------------------------------------------------------------
 # Phase 3: Bangladesh Scam Guard & Canonical Cross-Source Dedup

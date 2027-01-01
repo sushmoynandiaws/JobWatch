@@ -60,10 +60,17 @@ def _provider_api_key(provider: str) -> str:
     specific = (os.getenv(_PROVIDER_KEY_ENV.get(provider, "")) or "").strip()
     if specific:
         return specific
-    # Backward compatibility with single SEARCH_PROVIDER + SEARCH_API_KEY
+    # Backward compatibility: allow SEARCH_API_KEY for a single configured provider
     primary = (os.getenv("SEARCH_PROVIDER") or "off").strip().lower()
+    listed = [
+        p.strip().lower()
+        for p in (os.getenv("SEARCH_PROVIDERS") or "").split(",")
+        if p.strip()
+    ]
     generic = (os.getenv("SEARCH_API_KEY") or "").strip()
-    if generic and (primary == provider or not os.getenv("SEARCH_PROVIDERS")):
+    if generic and (
+        primary == provider or not listed or (len(listed) == 1 and listed[0] == provider)
+    ):
         return generic
     return ""
 

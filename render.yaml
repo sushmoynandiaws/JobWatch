@@ -21,13 +21,9 @@ services:
       - key: SYNC_MINUTES
         value: "30"
 
-      # Hosted AI Gateway & Open-Web AI Job Scout defaults (disabled until you add keys in Render Dashboard -> Environment)
-      - key: JOB_AI_PROVIDER
-        value: "off"
+      # Keep provider toggles out of render.yaml so Blueprint sync never overwrites Render Dashboard values.
       - key: JOB_AI_LIMIT
         value: "4"
-      - key: SEARCH_PROVIDER
-        value: "off"
       - key: SEARCH_DAILY_BUDGET
         value: "100"
       - key: AGENT_MAX_PAGES

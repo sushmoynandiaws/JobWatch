@@ -20,7 +20,7 @@ from . import (
 )
 from .db import Session, Source, now
 
-VALID_GROUPS = ("ats", "teletalk", "remote", "liveness", "all")
+VALID_GROUPS = ("bd", "ats", "teletalk", "remote", "liveness", "all")
 FAIL_RETIRE_THRESHOLD = 10
 
 
@@ -214,6 +214,13 @@ def run_crawl(
                     row_src.config = updated_cfg
             all_new_ids.extend(src_new_ids)
 
+    bd_fast_ingested = 0
+    if "bd" in groups:
+        bd_ids = worker.sync_fast_builtins()
+        bd_fast_ingested = len(bd_ids)
+        all_new_ids.extend(bd_ids)
+        jobs_ingested += bd_fast_ingested
+
     teletalk_summary: dict | None = None
     if "teletalk" in groups or "all" in groups:
         teletalk_summary = teletalk_harvester.harvest_teletalk(
@@ -256,6 +263,7 @@ def run_crawl(
         "jobs_merged": jobs_merged,
         "new_ids_count": len(all_new_ids),
         "retired_boards": retired,
+        "bd_fast_ingested": bd_fast_ingested,
         "matched_ran": matched_ran,
         "reverse_alerted": reverse_alerted,
     }

@@ -1118,3 +1118,91 @@ def test_review_regressions_scam_ssrf_tokens_bandit_and_teletalk(monkeypatch, tm
     assert routed_rows[0]["url"] == "https://bitac.teletalk.com.bd/bitac_2027.pdf"
     assert routed_rows[0]["origin_kind"] == "teletalk_harvest"
     assert routed_rows[0]["trust_tier"] == "official"
+
+
+def test_bdjobs_official_and_unjobs_bd_adapters():
+    from app import sources
+
+    d_future = _future_day(20)
+    d_past = _past_day(5)
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "api.bdjobs.com" in str(req.url):
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/json"},
+                json={
+                    "statuscode": "1",
+                    "data": [
+                        {
+                            "Jobid": "1573132",
+                            "jobTitle": "Software Engineer (Python)",
+                            "companyName": "Dhaka Fintech Ltd.",
+                            "deadlineDB": f"{d_future}T00:00:00Z",
+                            "eduRec": "<ul><li>B.Sc in CSE</li></ul>",
+                            "experience": "1 to 2 years",
+                            "location": "Dhaka",
+                        },
+                        {
+                            "Jobid": "1573133",
+                            "jobTitle": "Assistant Programmer",
+                            "companyName": "Directorate of ICT",
+                            "deadlineDB": f"{d_future}T00:00:00Z",
+                            "eduRec": "B.Sc in CSE",
+                            "experience": "0 years",
+                            "location": "Dhaka",
+                        },
+                        {
+                            "Jobid": "1573134",
+                            "jobTitle": "Expired Role",
+                            "companyName": "Old Co",
+                            "deadlineDB": f"{d_past}T00:00:00Z",
+                            "location": "Dhaka",
+                        },
+                    ],
+                    "premiumData": [
+                        {
+                            "Jobid": "1573132",
+                            "jobTitle": "Software Engineer (Python)",
+                            "companyName": "Dhaka Fintech Ltd.",
+                            "deadlineDB": f"{d_future}T00:00:00Z",
+                            "location": "Dhaka",
+                        },
+                        {
+                            "Jobid": "1573135",
+                            "jobTitle": "Software Engineer (Python)",
+                            "companyName": "Dhaka Fintech Ltd.",
+                            "deadlineDB": f"{d_future}T00:00:00Z",
+                            "location": "Chattogram",
+                        },
+                    ],
+                },
+            )
+        if "unjobs.org" in str(req.url):
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html"},
+                text=(
+                    '<div class="job"><a class="jtitle" href="https://unjobs.org/vacancies/999">'
+                    "Programme Officer, Dhaka</a><br/>UNICEF Bangladesh<br/>Updated: 2027-01-01</div>"
+                ),
+            )
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        bd_rows = list(
+            sources.bdjobs_official(client, sources.BDJOBS_API, pages=1)
+        )
+        un_rows = list(sources.unjobs_bd(client, sources.UNJOBS_BD))
+
+    # 3 valid unique IDs (expired skipped, duplicate Jobid 1573132 deduped, 1573135 gets unique record id via ?id=)
+    assert len(bd_rows) == 3
+    assert len({r["id"] for r in bd_rows}) == 3
+    assert bd_rows[0]["url"] == "https://jobs.bdjobs.com/jobdetails.asp?id=1573132"
+    assert "B.Sc in CSE" in bd_rows[0]["info"] and "<ul>" not in bd_rows[0]["info"]
+    assert bd_rows[0]["sector"] == "private"
+    assert bd_rows[1]["sector"] == "govt"
+
+    assert len(un_rows) == 1
+    assert un_rows[0]["org"] == "UNICEF Bangladesh"
+    assert un_rows[0]["location"] == "Bangladesh"

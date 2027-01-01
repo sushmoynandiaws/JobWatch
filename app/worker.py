@@ -11,11 +11,21 @@ from . import enrichment
 from .db import Job, Notice, Reminder, Saved, Session, Source, Token, User, now
 from .matching import assess, reasons, should_notify
 from .messaging import deliver, notify, telegram_updates
-from .sources import DH, FEEDS, LIVE, normalize, today
+from .sources import DH, FEEDS, LIVE, bdjobs_official, normalize, today
 
 log = logging.getLogger("jobwatch")
 MINUTES = max(15, int(os.getenv("SYNC_MINUTES", "30")))
-FAST_BUILTIN_NAMES = ("BD Govt Job", "BITAC · Teletalk")
+ULTRA_FAST_NAMES = ("BDJobs.com Official",)
+FAST_BUILTIN_NAMES = (
+    "BDJobs.com Official",
+    "BD Govt Job",
+    "BITAC · Teletalk",
+    "UNJobs Bangladesh",
+)
+_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
 sync_lock = threading.Lock()
 custom_sync_lock = threading.Lock()
 run_now = threading.Event()
@@ -370,13 +380,14 @@ def sync_custom_sources(
         custom_sync_lock.release()
 
 
-def sync_fast_builtins(stop=None) -> list[str]:
+def sync_fast_builtins(stop=None, *, names=None) -> list[str]:
     """Refresh fast high-velocity built-in BD feeds without blocking full 30-min sync."""
     from . import vector_rag
 
     if not sync_lock.acquire(blocking=False):
         return []
     try:
+        target_names = tuple(names) if names else FAST_BUILTIN_NAMES
         with Session() as db:
             disabled_builtin = set(
                 db.scalars(
@@ -387,10 +398,14 @@ def sync_fast_builtins(stop=None) -> list[str]:
             )
         gathered: dict[str, dict] = {}
         with httpx.Client(
-            headers={"User-Agent": "JobWatchBD/0.3 (fast-lane builtin sync)"},
+            headers={
+                "User-Agent": _BROWSER_UA,
+                "Accept": "application/json, text/html;q=0.9,*/*;q=0.8",
+            },
             timeout=15,
+            follow_redirects=True,
         ) as client:
-            for name in FAST_BUILTIN_NAMES:
+            for name in target_names:
                 if stop and stop.is_set():
                     return []
                 if name in disabled_builtin or name not in FEEDS:
@@ -398,7 +413,10 @@ def sync_fast_builtins(stop=None) -> list[str]:
                 url, fetch = FEEDS[name]
                 rows, error = [], None
                 try:
-                    rows.extend(fetch(client, url))
+                    if name == "BDJobs.com Official":
+                        rows.extend(bdjobs_official(client, url, pages=1))
+                    else:
+                        rows.extend(fetch(client, url))
                     if not rows:
                         error = "No readable vacancies"
                 except Exception as exc:  # noqa: BLE001 - isolate fast-lane failures
@@ -407,14 +425,20 @@ def sync_fast_builtins(stop=None) -> list[str]:
                         if isinstance(exc, httpx.HTTPStatusError)
                         else type(exc).__name__
                     )
+                fast_sector = (
+                    "govt"
+                    if name in ("BD Govt Job", "BITAC · Teletalk")
+                    else "private"
+                )
                 with Session.begin() as db:
                     source = db.get(Source, name) or Source(
                         name=name,
                         url=url,
                         kind="builtin",
                         custom=False,
-                        sector="govt",
+                        sector=fast_sector,
                     )
+                    source.sector = fast_sector
                     source.checked, source.error = now(), error
                     if not error or rows:
                         source.count = len({r["id"] for r in rows})
@@ -454,8 +478,12 @@ def sync(stop=None):
                 )
             )
         with httpx.Client(
-            headers={"User-Agent": "JobWatchBD/0.1 (public job discovery pilot)"},
+            headers={
+                "User-Agent": _BROWSER_UA,
+                "Accept": "application/json, text/html;q=0.9,*/*;q=0.8",
+            },
             timeout=22,
+            follow_redirects=True,
         ) as client:
             blocked = False
             for name, (url, fetch) in FEEDS.items():
@@ -660,6 +688,8 @@ def loop(stop, task):
                 custom_tick += 1
                 if custom_tick % 5 == 0 and not stop.is_set():
                     sync_fast_builtins(stop)
+                elif custom_tick % 2 == 0 and not stop.is_set():
+                    sync_fast_builtins(stop, names=ULTRA_FAST_NAMES)
             elif task == "scout":
                 agent_scout.run_due_watches(stop)
             elif task == "radar":

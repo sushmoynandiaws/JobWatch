@@ -9,9 +9,11 @@ on:
       group:
         description: "Crawler group to run"
         required: true
-        default: "ats,remote"
+        default: "bd,ats,remote"
         type: choice
         options:
+          - bd,ats,remote
+          - bd
           - ats,remote
           - ats
           - remote
@@ -86,6 +88,6 @@ jobs:
           elif [ "$EVENT_SCHEDULE" = "0 2 * * *" ]; then
             GROUP="teletalk,liveness"
           else
-            GROUP="ats,remote"
+            GROUP="bd,ats,remote"
           fi
           uv run --no-sync python -m app.crawler_cli --group "$GROUP" --max-boards 40 --workers 6

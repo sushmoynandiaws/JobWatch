@@ -17,6 +17,8 @@ PAGES = {
     "pu.edu.bd": r"/careers",
     "jobs.actionaidbd.org": r"/job-details/[\w=-]+",
     "jobs.unicef.org": r"/jobs/[\w-]+",
+    "api.bdjobs.com": r"/Jobs/api/JobSearch/GetJobSearch",
+    "unjobs.org": r"/vacancies/\d+",
 }
 FILES = {
     "jobs.du.ac.bd": r"/storage/circular/",
@@ -32,6 +34,8 @@ FILES = {
     "easternuni.edu.bd": r"/(?:media|uploads)/",
     "jobs.unicef.org": r"/(?:uploads|files|assets)/",
     "www.unicef.org": r"/(?:bangladesh|careers)/media/",
+    "api.bdjobs.com": r"/(?:uploads|files|attachments)/",
+    "unjobs.org": r"/(?:uploads|files|attachments)/",
 }
 SCOPES = {
     "www.bdjobslive.com": "main",

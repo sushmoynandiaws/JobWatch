@@ -4,7 +4,7 @@ import hashlib
 import re
 import time
 import unicodedata
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from datetime import time as clock
 from urllib.parse import urljoin, urlsplit
 from zoneinfo import ZoneInfo
@@ -13,6 +13,8 @@ import httpx
 from bs4 import BeautifulSoup
 
 DH = ZoneInfo("Asia/Dhaka")
+BDJOBS_API = "https://api.bdjobs.com/Jobs/api/JobSearch/GetJobSearch"
+UNJOBS_BD = "https://unjobs.org/duty_stations/bangladesh"
 LIVE = "https://www.bdjobslive.com/bdjobs-circular/"
 GOV = "https://bdgovtjob.net/category/government-jobs-circular/"
 TBS = "https://www.tbsnews.net/jobs"
@@ -72,12 +74,13 @@ def date_from_bn(value):
 def record(
     source, sector, url, title, org, day, location="", info="", grade=None, closes=None
 ):
-    # ActionAid issues a new opaque detail URL on each refresh.
-    identity = (
-        day + "|" + normalize(location)
-        if source == "ActionAid Bangladesh"
-        else url.split("?")[0]
-    )
+    # ActionAid rotates opaque detail URLs; BDJobs Official identifies jobs via ?id=.
+    if source == "ActionAid Bangladesh":
+        identity = day + "|" + normalize(location)
+    elif source == "BDJobs.com Official":
+        identity = url
+    else:
+        identity = url.split("?")[0]
     key = "|".join([normalize(org), normalize(title), identity])
     return {
         "id": hashlib.sha256(key.encode()).hexdigest()[:24],
@@ -422,7 +425,132 @@ def unicef(client, url):
             )
 
 
+_BDJOBS_GOVT_ORG_RE = re.compile(
+    r"\b(?:government of|govt\.? of|ministry of|directorate of)\b|"
+    r"গণপ্রজাতন্ত্রী|মন্ত্রণালয়|মন্ত্রণালয়|অধিদপ্তর|সরকারি",
+    re.IGNORECASE,
+)
+
+
+def _plain_snippet(raw: str, limit: int = 240) -> str:
+    if not raw:
+        return ""
+    if "<" in raw or "&" in raw:
+        text = " ".join(BeautifulSoup(raw, "html.parser").stripped_strings)
+    else:
+        text = " ".join(raw.split())
+    return text[:limit]
+
+
+def _bdjobs_deadline(item: dict) -> str | None:
+    raw_iso = str(item.get("deadlineDB") or "").strip()
+    if len(raw_iso) >= 10 and re.fullmatch(r"20\d{2}-\d{2}-\d{2}", raw_iso[:10]):
+        try:
+            return date.fromisoformat(raw_iso[:10]).isoformat()
+        except ValueError:
+            pass
+    raw_txt = str(item.get("deadline") or "").strip()
+    for fmt in ("%b %d, %Y", "%d %b %Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(raw_txt, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def bdjobs_official(client, url, *, pages: int = 3):
+    """Fetch newest live Bangladesh listings directly from BDJobs.com's public JSON API."""
+    cur_today = today()
+    seen_ids: set[str] = set()
+    base = url.split("?")[0] or BDJOBS_API
+    headers = {
+        "Accept": "application/json",
+        "Origin": "https://jobs.bdjobs.com",
+        "Referer": "https://jobs.bdjobs.com/",
+    }
+    for pg in range(1, max(1, pages) + 1):
+        resp = client.get(
+            f"{base}?pg={pg}&rpp=50&isPro=0",
+            headers=headers,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        items = [*(payload.get("data") or []), *(payload.get("premiumData") or [])]
+        if not items:
+            break
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            jid = str(it.get("Jobid") or "").strip()
+            if not jid.isdigit() or jid in seen_ids:
+                continue
+            seen_ids.add(jid)
+            title = " ".join(
+                str(it.get("jobTitle") or it.get("JobTitleBng") or "").split()
+            ).strip()
+            org = " ".join(str(it.get("companyName") or "").split()).strip()
+            day = _bdjobs_deadline(it)
+            if len(title) < 3 or not org or not day or day < cur_today:
+                continue
+            loc = " ".join(str(it.get("location") or "Bangladesh").split()).strip()
+            bits = [
+                _plain_snippet(str(it.get("eduRec") or ""), 210),
+                _plain_snippet(str(it.get("experience") or ""), 60),
+                _plain_snippet(str(it.get("jobContext") or ""), 80),
+            ]
+            info = " · ".join(b for b in bits if b)
+            sector = "govt" if _BDJOBS_GOVT_ORG_RE.search(org) else "private"
+            yield record(
+                "BDJobs.com Official",
+                sector,
+                f"https://jobs.bdjobs.com/jobdetails.asp?id={jid}",
+                title,
+                org,
+                day,
+                location=loc or "Bangladesh",
+                info=info,
+            )
+
+
+def unjobs_bd(client, url):
+    """Fetch open UN / INGO duty-station vacancies in Bangladesh from UNJobs."""
+    doc = page(client, url)
+    default_day = (date.fromisoformat(today()) + timedelta(days=14)).isoformat()
+    seen_urls: set[str] = set()
+    for card in doc.select("div.job"):
+        a = card.find("a", class_="jtitle") or card.find("a", href=True)
+        if not a:
+            continue
+        title = " ".join(a.get_text(" ", strip=True).split()).strip()
+        href = urljoin(url, a.get("href", ""))
+        if len(title) < 4 or not href.startswith("https://unjobs.org/vacancies/"):
+            continue
+        if href in seen_urls:
+            continue
+        seen_urls.add(href)
+        lines = [ln.strip() for ln in card.stripped_strings if ln.strip()]
+        org = "UN / INGO Bangladesh"
+        for ln in lines[1:]:
+            if ln.lower().startswith("updated"):
+                break
+            if len(ln) >= 2 and ln != title:
+                org = ln[:160]
+                break
+        yield record(
+            "UNJobs Bangladesh",
+            "private",
+            href,
+            title,
+            org,
+            default_day,
+            location="Bangladesh",
+            info="UN / INGO opening in Bangladesh",
+        )
+
+
 FEEDS = {
+    "BDJobs.com Official": (BDJOBS_API + "?pg=1&rpp=50&isPro=0", bdjobs_official),
+    "UNJobs Bangladesh": (UNJOBS_BD, unjobs_bd),
     "BDJobs Live · Latest": (LIVE + "new-job-circular-in-bangladesh", live("private")),
     "BDJobs Live · Government": (LIVE + "government-jobs-in-bangladesh", live("govt")),
     "The Business Standard": (TBS, lambda c, u: tbs_items(page(c, u))),

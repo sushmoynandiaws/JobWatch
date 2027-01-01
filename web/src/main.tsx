@@ -681,6 +681,7 @@ function App() {
     [pending, next] = useState<Panel>("");
   const [q, query] = useState(""),
     [sector, filter] = useState("all"),
+    [region, setRegion] = useState<"bd" | "global" | "all">("bd"),
     [workMode, setWorkMode] = useState<"" | "remote" | "hybrid">(""),
     [seniority, setSeniority] = useState<"" | "fresher_intern">(""),
     [freshOnly, setFreshOnly] = useState(false),
@@ -786,6 +787,7 @@ function App() {
       open("");
       query("");
       filter("all");
+      setRegion("bd");
       setWorkMode("");
       setSeniority("");
       setFreshOnly(false);
@@ -984,9 +986,24 @@ function App() {
         ? matched
         : openJobs;
   const nowSec = Math.floor(Date.now() / 1000);
-  const hasFacet = Boolean(workMode || seniority || freshOnly || hideStale);
+  const isGlobalRemoteJob = (j: Job) => {
+    if (j.sector !== "private") return false;
+    if (
+      /bangladesh|dhaka|chattogram|chittagong|sylhet|khulna|rajshahi|barishal|rangpur|mymensingh|cox|gazipur|narayanganj|savar|uttara|mirpur|banani|gulshan|ঢাকা|চট্টগ্রাম|সিলেট|খুলনা|রাজশাহী|বরিশাল|রংপুর|বাংলাদেশ/i.test(
+        j.location || "",
+      )
+    )
+      return false;
+    if (/foodpanda|delivery hero/i.test(j.source || "")) return false;
+    return /\b(?:Careers|Remotive|Jobicy|We Work Remotely|Wikimedia Foundation|Greenhouse ATS)\b/i.test(
+      j.source || "",
+    );
+  };
   const matchesFacets = (j: Job) => {
     if (current !== "explore") return true;
+    const isGlobal = isGlobalRemoteJob(j);
+    if (region === "bd" && isGlobal) return false;
+    if (region === "global" && !isGlobal) return false;
     if (workMode && j.work_mode !== workMode) return false;
     if (
       seniority === "fresher_intern" &&
@@ -1136,6 +1153,7 @@ function App() {
         onClick={() => {
           query("");
           filter("all");
+          setRegion("all");
           setWorkMode("");
           setSeniority("");
           setFreshOnly(false);
@@ -1340,9 +1358,10 @@ function App() {
                   >
                     <button
                       type="button"
-                      className={"facetpill" + (!hasFacet ? " on" : "")}
-                      aria-pressed={!hasFacet}
+                      className={"facetpill" + (region === "bd" && !workMode && !seniority && !freshOnly && !hideStale ? " on" : "")}
+                      aria-pressed={region === "bd"}
                       onClick={() => {
+                        setRegion("bd");
                         setWorkMode("");
                         setSeniority("");
                         setFreshOnly(false);
@@ -1350,7 +1369,33 @@ function App() {
                         paginate(1);
                       }}
                     >
-                      {t("সব", "All")}
+                      {t("বাংলাদেশ", "Bangladesh")}
+                    </button>
+                    <button
+                      type="button"
+                      className={"facetpill" + (region === "global" ? " on" : "")}
+                      aria-pressed={region === "global"}
+                      onClick={() => {
+                        setRegion(region === "global" ? "bd" : "global");
+                        paginate(1);
+                      }}
+                    >
+                      {t("গ্লোবাল রিমোট", "Global Remote")}
+                    </button>
+                    <button
+                      type="button"
+                      className={"facetpill" + (region === "all" && !workMode && !seniority && !freshOnly && !hideStale ? " on" : "")}
+                      aria-pressed={region === "all"}
+                      onClick={() => {
+                        setRegion("all");
+                        setWorkMode("");
+                        setSeniority("");
+                        setFreshOnly(false);
+                        setHideStale(false);
+                        paginate(1);
+                      }}
+                    >
+                      {t("সব দেশ", "All regions")}
                     </button>
                     <button
                       type="button"
@@ -1359,7 +1404,10 @@ function App() {
                       }
                       aria-pressed={workMode === "remote"}
                       onClick={() => {
-                        setWorkMode(workMode === "remote" ? "" : "remote");
+                        const next = workMode === "remote" ? "" : "remote";
+                        setWorkMode(next);
+                        if (next === "remote" && region === "bd")
+                          setRegion("all");
                         paginate(1);
                       }}
                     >

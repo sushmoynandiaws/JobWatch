@@ -79,7 +79,7 @@ from .db import (
     init,
     now,
 )
-from .matching import GROUPS, assess
+from .matching import GROUPS, assess, job_categories
 from .sources import DH, FEEDS, record, today
 
 PUBLIC = (
@@ -1094,6 +1094,11 @@ def serialize_job(j, u=None, *, expired: bool = False):
             "id title org sector grade info location source deadline closes url first_seen scope origin_kind trust trust_tier raw_excerpt work_mode seniority salary_text",
         ),
         liveness=liveness.effective_liveness(j),
+        categories=list(
+            job_categories(
+                j.title or "", j.org or "", j.info or "", j.source or ""
+            )
+        ),
         expired=expired,
         also_seen_on=list(j.also_seen_on or []),
         scam_flags=list(j.scam_flags or []),

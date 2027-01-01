@@ -389,14 +389,21 @@ def sync_custom_sources(
         custom_sync_lock.release()
 
 
-def sync_fast_builtins(stop=None, *, names=None) -> list[str]:
+def sync_fast_builtins(
+    stop=None, *, names=None, include_sectors: bool = False
+) -> list[str]:
     """Refresh fast high-velocity built-in BD feeds without blocking full 30-min sync."""
     from . import vector_rag
 
     if not sync_lock.acquire(blocking=False):
         return []
     try:
-        target_names = tuple(names) if names else FAST_BUILTIN_NAMES
+        if names:
+            target_names = tuple(names)
+        elif include_sectors:
+            target_names = (*FAST_BUILTIN_NAMES, "BDJobs · Sectors")
+        else:
+            target_names = FAST_BUILTIN_NAMES
         with Session() as db:
             disabled_builtin = set(
                 db.scalars(

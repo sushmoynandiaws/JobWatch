@@ -1,6 +1,7 @@
 """Public listing adapters. Only use known source hosts, never user-supplied URLs."""
 
 import hashlib
+import logging
 import re
 import time
 import unicodedata
@@ -520,6 +521,21 @@ def bdjobs_official(
 
 
 _TEXTILE_KEYWORDS = ("textile", "garments", "merchandiser", "apparel")
+_BDJOBS_SECTOR_KEYWORDS = (
+    "software",
+    "bank",
+    "accounts",
+    "engineer",
+    "ngo",
+    "marketing",
+    "human resources",
+    "supply chain",
+    "designer",
+    "pharma",
+    "lecturer",
+    "agriculture",
+    "legal",
+)
 
 
 def bdjobs_textile_rmg(client, url, *, pages_per_kw: int = 2):
@@ -537,6 +553,28 @@ def bdjobs_textile_rmg(client, url, *, pages_per_kw: int = 2):
                 continue
             seen_urls.add(row["url"])
             yield row
+
+
+def bdjobs_all_sectors(client, url, *, keywords=_BDJOBS_SECTOR_KEYWORDS):
+    """Fetch freshest openings across all major Bangladesh career sectors from BDJobs API."""
+    seen_urls: set[str] = set()
+    for kw in keywords:
+        try:
+            for row in bdjobs_official(
+                client,
+                url,
+                pages=1,
+                keyword=kw,
+                source_name="BDJobs · Sectors",
+            ):
+                if row["url"] in seen_urls:
+                    continue
+                seen_urls.add(row["url"])
+                yield row
+        except Exception as exc:  # noqa: BLE001 - isolate single-sector transient errors
+            logging.getLogger("jobwatch").debug(
+                "BDJobs sector %s skipped: %s", kw, type(exc).__name__
+            )
 
 
 def unjobs_bd(client, url):
@@ -580,6 +618,10 @@ FEEDS = {
     "BDJobs · Textile & RMG": (
         BDJOBS_API + "?keyword=textile&isPro=0",
         bdjobs_textile_rmg,
+    ),
+    "BDJobs · Sectors": (
+        BDJOBS_API + "?isPro=0&sectors=1",
+        bdjobs_all_sectors,
     ),
     "UNJobs Bangladesh": (UNJOBS_BD, unjobs_bd),
     "BDJobs Live · Latest": (LIVE + "new-job-circular-in-bangladesh", live("private")),

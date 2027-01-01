@@ -843,7 +843,7 @@ function App() {
     [workMode, setWorkMode] = useState<"" | "remote" | "hybrid">(""),
     [seniority, setSeniority] = useState<"" | "fresher_intern">(""),
     [freshOnly, setFreshOnly] = useState(false),
-    [textileOnly, setTextileOnly] = useState(false),
+    [category, setCategory] = useState("all"),
     [hideStale, setHideStale] = useState(false),
     [savedStage, setSavedStage] = useState<"all" | SavedStatus>("all"),
     [semHits, setSemHits] = useState<SemanticSearchHit[]>([]),
@@ -956,7 +956,7 @@ function App() {
       setWorkMode("");
       setSeniority("");
       setFreshOnly(false);
-      setTextileOnly(false);
+      setCategory("all");
       setHideStale(false);
       setSavedStage("all");
       paginate(1);
@@ -1220,13 +1220,7 @@ function App() {
       return false;
     if (freshOnly && j.liveness !== "fresh" && j.first_seen < nowSec - 86400)
       return false;
-    if (
-      textileOnly &&
-      j.source !== "BDJobs · Textile & RMG" &&
-      !/textile|garment|rmg|apparel|merchandis|knitting|dyeing|spinning|weaving|knitwear|denim|buying house|টেক্সটাইল|গার্মেন্টস|মার্চেন্ডাইজার|বস্ত্র/i.test(
-        `${j.title} ${j.org} ${j.info}`,
-      )
-    )
+    if (category !== "all" && !(j.categories || []).includes(category))
       return false;
     if (hideStale && j.liveness === "stale") return false;
     return true;
@@ -1372,7 +1366,7 @@ function App() {
           setWorkMode("");
           setSeniority("");
           setFreshOnly(false);
-          setTextileOnly(false);
+          setCategory("all");
           setHideStale(false);
           paginate(1);
           go("explore");
@@ -1574,28 +1568,67 @@ function App() {
                   >
                     <button
                       type="button"
-                      className={"facetpill" + (region === "bd" && !workMode && !seniority && !freshOnly && !textileOnly && !hideStale ? " on" : "")}
-                      aria-pressed={region === "bd" && !textileOnly}
+                      className={"facetpill" + (region === "bd" && category === "all" && !workMode && !seniority && !freshOnly && !hideStale ? " on" : "")}
+                      aria-pressed={region === "bd" && category === "all"}
                       onClick={() => {
                         setRegion("bd");
+                        setCategory("all");
                         setWorkMode("");
                         setSeniority("");
                         setFreshOnly(false);
-                        setTextileOnly(false);
                         setHideStale(false);
                         paginate(1);
                       }}
                     >
                       {t("বাংলাদেশ", "Bangladesh")}
                     </button>
+                    <select
+                      className={
+                        "facetselect" + (category !== "all" ? " on" : "")
+                      }
+                      aria-label={t("বিভাগ", "Category")}
+                      value={category}
+                      onChange={(e) => {
+                        setCategory(e.target.value);
+                        paginate(1);
+                      }}
+                    >
+                      <option value="all">
+                        {t("সব বিভাগ", "All categories")}
+                      </option>
+                      {s.subjects.map((g) => {
+                        const cnt = openJobs.filter(
+                          (j) =>
+                            (region === "all" ||
+                              (region === "bd"
+                                ? !isGlobalRemoteJob(j)
+                                : isGlobalRemoteJob(j))) &&
+                            (sector === "all" || j.sector === sector) &&
+                            (j.categories || []).includes(g),
+                        ).length;
+                        if (!cnt && category !== g) return null;
+                        return (
+                          <option key={g} value={g}>
+                            {subjectLabel(g, t)} (
+                            {bn ? toBnDigits(cnt) : cnt})
+                          </option>
+                        );
+                      })}
+                    </select>
                     <button
                       type="button"
-                      className={"facetpill" + (textileOnly ? " on" : "")}
-                      aria-pressed={textileOnly}
+                      className={
+                        "facetpill" +
+                        (category === "Textile / RMG" ? " on" : "")
+                      }
+                      aria-pressed={category === "Textile / RMG"}
                       onClick={() => {
-                        const next = !textileOnly;
-                        setTextileOnly(next);
-                        if (next) setRegion("bd");
+                        const next =
+                          category === "Textile / RMG"
+                            ? "all"
+                            : "Textile / RMG";
+                        setCategory(next);
+                        if (next !== "all") setRegion("bd");
                         paginate(1);
                       }}
                     >
@@ -1606,7 +1639,7 @@ function App() {
                       className={"facetpill" + (region === "global" ? " on" : "")}
                       aria-pressed={region === "global"}
                       onClick={() => {
-                        setTextileOnly(false);
+                        setCategory("all");
                         setRegion(region === "global" ? "bd" : "global");
                         paginate(1);
                       }}
@@ -1615,14 +1648,14 @@ function App() {
                     </button>
                     <button
                       type="button"
-                      className={"facetpill" + (region === "all" && !workMode && !seniority && !freshOnly && !textileOnly && !hideStale ? " on" : "")}
+                      className={"facetpill" + (region === "all" && category === "all" && !workMode && !seniority && !freshOnly && !hideStale ? " on" : "")}
                       aria-pressed={region === "all"}
                       onClick={() => {
                         setRegion("all");
+                        setCategory("all");
                         setWorkMode("");
                         setSeniority("");
                         setFreshOnly(false);
-                        setTextileOnly(false);
                         setHideStale(false);
                         paginate(1);
                       }}

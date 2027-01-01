@@ -216,7 +216,7 @@ def run_crawl(
 
     bd_fast_ingested = 0
     if "bd" in groups:
-        bd_ids = worker.sync_fast_builtins()
+        bd_ids = worker.sync_fast_builtins(include_sectors=True)
         bd_fast_ingested = len(bd_ids)
         all_new_ids.extend(bd_ids)
         jobs_ingested += bd_fast_ingested

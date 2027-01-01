@@ -1628,6 +1628,25 @@ dialog::backdrop {
   font-weight: 620;
   box-shadow: 0 1px 3px #0a6e5018;
 }
+.facetselect {
+  flex: none;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 540;
+  padding: 6px 12px;
+  border-radius: 23px;
+  border: 1px solid #d8e3dc;
+  background: var(--surface);
+  color: var(--secondary);
+  cursor: pointer;
+  max-width: 210px;
+}
+.facetselect.on {
+  background: var(--wash);
+  border-color: var(--green);
+  color: var(--green);
+  font-weight: 620;
+}
 @media (max-width: 720px) {
   .facetbar {
     justify-content: flex-start;

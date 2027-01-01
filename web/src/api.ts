@@ -54,6 +54,7 @@ export type Job = {
   seniority?: "" | "intern" | "fresher" | "mid" | "senior";
   salary_text?: string;
   liveness?: "fresh" | "active" | "stale" | "dead";
+  categories?: string[];
 };
 export type Profile = {
   subjects: string[];

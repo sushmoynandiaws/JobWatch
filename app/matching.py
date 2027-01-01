@@ -173,6 +173,25 @@ def subject_match(text, subject):
     return any(contains(text, v) for v in (*aliases, *OCCUPATIONS.get(aliases[0], ())))
 
 
+@lru_cache(maxsize=4096)
+def job_categories(
+    title: str, org: str = "", info: str = "", source: str = ""
+) -> tuple[str, ...]:
+    """Return up to 3 curated GROUPS categories matching a job listing (cached)."""
+    blob = normalize(re.sub(r"\b(?:it|It)\b", "", f"{title} {org} {info}"))
+    hits: list[str] = []
+    if source == "BDJobs · Textile & RMG":
+        hits.append("Textile / RMG")
+    for group in GROUPS:
+        if group in hits:
+            continue
+        if subject_match(blob, group):
+            hits.append(group)
+            if len(hits) >= 3:
+                break
+    return tuple(hits)
+
+
 def experience_years(source):
     # A count of years cannot establish experience in a specific field, or which
     # of several acceptable career paths applies. Keep those for manual review.

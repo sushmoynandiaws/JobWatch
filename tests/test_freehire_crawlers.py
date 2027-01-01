@@ -1218,3 +1218,17 @@ def test_bdjobs_official_and_unjobs_bd_adapters():
     assert all(r["source"] == "BDJobs · Textile & RMG" for r in tx_rows)
     assert matching.subject_match("asst merchandiser knit garments", "Textile / RMG")
     assert matching.subject_match("টেক্সটাইল ইঞ্জিনিয়ার ডাইং", "Textile / RMG")
+
+    # All-sectors BDJobs fetcher + cached job_categories()
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        sec_rows = list(
+            sources.bdjobs_all_sectors(
+                client, sources.BDJOBS_API, keywords=("software", "bank")
+            )
+        )
+    assert len(sec_rows) == 3
+    assert all(r["source"] == "BDJobs · Sectors" for r in sec_rows)
+    cats = matching.job_categories(
+        "Software Engineer (Python)", "Dhaka Fintech", "B.Sc in CSE", "BDJobs · Sectors"
+    )
+    assert "CSE / IT" in cats

@@ -643,9 +643,9 @@ def test_global_radar_seed_crud_nonblocking_run_and_live_search(monkeypatch):
     pid = signup(pro_c, "pro-rad@example.org", "Pro")
     make_pro(pid)
 
-    # 6 default Bangladesh radar topics seeded automatically
+    # Default Bangladesh radar topics seeded automatically
     radar_list = admin_c.get("/api/admin/radar").json()["topics"]
-    assert len(radar_list) == 6
+    assert len(radar_list) == len(db.DEFAULT_RADAR_TOPICS)
     assert any("Teletalk" in t["name"] for t in radar_list)
 
     # Presets endpoint works for admin, 403 for non-admin

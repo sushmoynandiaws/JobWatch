@@ -457,11 +457,19 @@ def _bdjobs_deadline(item: dict) -> str | None:
     return None
 
 
-def bdjobs_official(client, url, *, pages: int = 3):
+def bdjobs_official(
+    client,
+    url,
+    *,
+    pages: int = 3,
+    keyword: str = "",
+    source_name: str = "BDJobs.com Official",
+):
     """Fetch newest live Bangladesh listings directly from BDJobs.com's public JSON API."""
     cur_today = today()
     seen_ids: set[str] = set()
     base = url.split("?")[0] or BDJOBS_API
+    kw_qs = f"&keyword={keyword}" if keyword else ""
     headers = {
         "Accept": "application/json",
         "Origin": "https://jobs.bdjobs.com",
@@ -469,7 +477,7 @@ def bdjobs_official(client, url, *, pages: int = 3):
     }
     for pg in range(1, max(1, pages) + 1):
         resp = client.get(
-            f"{base}?pg={pg}&rpp=50&isPro=0",
+            f"{base}?pg={pg}&rpp=50&isPro=0{kw_qs}",
             headers=headers,
         )
         resp.raise_for_status()
@@ -500,7 +508,7 @@ def bdjobs_official(client, url, *, pages: int = 3):
             info = " · ".join(b for b in bits if b)
             sector = "govt" if _BDJOBS_GOVT_ORG_RE.search(org) else "private"
             yield record(
-                "BDJobs.com Official",
+                source_name,
                 sector,
                 f"https://bdjobs.com/h/details/{jid}",
                 title,
@@ -509,6 +517,26 @@ def bdjobs_official(client, url, *, pages: int = 3):
                 location=loc or "Bangladesh",
                 info=info,
             )
+
+
+_TEXTILE_KEYWORDS = ("textile", "garments", "merchandiser", "apparel")
+
+
+def bdjobs_textile_rmg(client, url, *, pages_per_kw: int = 2):
+    """Fetch dedicated Bangladesh Textile, RMG, Merchandising & Apparel vacancies."""
+    seen_urls: set[str] = set()
+    for kw in _TEXTILE_KEYWORDS:
+        for row in bdjobs_official(
+            client,
+            url,
+            pages=pages_per_kw,
+            keyword=kw,
+            source_name="BDJobs · Textile & RMG",
+        ):
+            if row["url"] in seen_urls:
+                continue
+            seen_urls.add(row["url"])
+            yield row
 
 
 def unjobs_bd(client, url):
@@ -549,6 +577,10 @@ def unjobs_bd(client, url):
 
 FEEDS = {
     "BDJobs.com Official": (BDJOBS_API + "?pg=1&rpp=50&isPro=0", bdjobs_official),
+    "BDJobs · Textile & RMG": (
+        BDJOBS_API + "?keyword=textile&isPro=0",
+        bdjobs_textile_rmg,
+    ),
     "UNJobs Bangladesh": (UNJOBS_BD, unjobs_bd),
     "BDJobs Live · Latest": (LIVE + "new-job-circular-in-bangladesh", live("private")),
     "BDJobs Live · Government": (LIVE + "government-jobs-in-bangladesh", live("govt")),

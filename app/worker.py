@@ -11,13 +11,22 @@ from . import enrichment
 from .db import Job, Notice, Reminder, Saved, Session, Source, Token, User, now
 from .matching import assess, reasons, should_notify
 from .messaging import deliver, notify, telegram_updates
-from .sources import DH, FEEDS, LIVE, bdjobs_official, normalize, today
+from .sources import (
+    DH,
+    FEEDS,
+    LIVE,
+    bdjobs_official,
+    bdjobs_textile_rmg,
+    normalize,
+    today,
+)
 
 log = logging.getLogger("jobwatch")
 MINUTES = max(15, int(os.getenv("SYNC_MINUTES", "30")))
 ULTRA_FAST_NAMES = ("BDJobs.com Official",)
 FAST_BUILTIN_NAMES = (
     "BDJobs.com Official",
+    "BDJobs · Textile & RMG",
     "BD Govt Job",
     "BITAC · Teletalk",
     "UNJobs Bangladesh",
@@ -415,6 +424,8 @@ def sync_fast_builtins(stop=None, *, names=None) -> list[str]:
                 try:
                     if name == "BDJobs.com Official":
                         rows.extend(bdjobs_official(client, url, pages=1))
+                    elif name == "BDJobs · Textile & RMG":
+                        rows.extend(bdjobs_textile_rmg(client, url, pages_per_kw=1))
                     else:
                         rows.extend(fetch(client, url))
                     if not rows:

@@ -1206,3 +1206,15 @@ def test_bdjobs_official_and_unjobs_bd_adapters():
     assert len(un_rows) == 1
     assert un_rows[0]["org"] == "UNICEF Bangladesh"
     assert un_rows[0]["location"] == "Bangladesh"
+
+    # Dedicated Textile & RMG feed deduplicates across keywords & matching group works
+    from app import matching
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        tx_rows = list(
+            sources.bdjobs_textile_rmg(client, sources.BDJOBS_API, pages_per_kw=1)
+        )
+    assert len(tx_rows) == 3
+    assert all(r["source"] == "BDJobs · Textile & RMG" for r in tx_rows)
+    assert matching.subject_match("asst merchandiser knit garments", "Textile / RMG")
+    assert matching.subject_match("টেক্সটাইল ইঞ্জিনিয়ার ডাইং", "Textile / RMG")

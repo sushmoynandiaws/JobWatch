@@ -843,6 +843,7 @@ function App() {
     [workMode, setWorkMode] = useState<"" | "remote" | "hybrid">(""),
     [seniority, setSeniority] = useState<"" | "fresher_intern">(""),
     [freshOnly, setFreshOnly] = useState(false),
+    [textileOnly, setTextileOnly] = useState(false),
     [hideStale, setHideStale] = useState(false),
     [savedStage, setSavedStage] = useState<"all" | SavedStatus>("all"),
     [semHits, setSemHits] = useState<SemanticSearchHit[]>([]),
@@ -955,6 +956,7 @@ function App() {
       setWorkMode("");
       setSeniority("");
       setFreshOnly(false);
+      setTextileOnly(false);
       setHideStale(false);
       setSavedStage("all");
       paginate(1);
@@ -1218,6 +1220,14 @@ function App() {
       return false;
     if (freshOnly && j.liveness !== "fresh" && j.first_seen < nowSec - 86400)
       return false;
+    if (
+      textileOnly &&
+      j.source !== "BDJobs · Textile & RMG" &&
+      !/textile|garment|rmg|apparel|merchandis|knitting|dyeing|spinning|weaving|knitwear|denim|buying house|টেক্সটাইল|গার্মেন্টস|মার্চেন্ডাইজার|বস্ত্র/i.test(
+        `${j.title} ${j.org} ${j.info}`,
+      )
+    )
+      return false;
     if (hideStale && j.liveness === "stale") return false;
     return true;
   };
@@ -1362,6 +1372,7 @@ function App() {
           setWorkMode("");
           setSeniority("");
           setFreshOnly(false);
+          setTextileOnly(false);
           setHideStale(false);
           paginate(1);
           go("explore");
@@ -1563,13 +1574,14 @@ function App() {
                   >
                     <button
                       type="button"
-                      className={"facetpill" + (region === "bd" && !workMode && !seniority && !freshOnly && !hideStale ? " on" : "")}
-                      aria-pressed={region === "bd"}
+                      className={"facetpill" + (region === "bd" && !workMode && !seniority && !freshOnly && !textileOnly && !hideStale ? " on" : "")}
+                      aria-pressed={region === "bd" && !textileOnly}
                       onClick={() => {
                         setRegion("bd");
                         setWorkMode("");
                         setSeniority("");
                         setFreshOnly(false);
+                        setTextileOnly(false);
                         setHideStale(false);
                         paginate(1);
                       }}
@@ -1578,9 +1590,23 @@ function App() {
                     </button>
                     <button
                       type="button"
+                      className={"facetpill" + (textileOnly ? " on" : "")}
+                      aria-pressed={textileOnly}
+                      onClick={() => {
+                        const next = !textileOnly;
+                        setTextileOnly(next);
+                        if (next) setRegion("bd");
+                        paginate(1);
+                      }}
+                    >
+                      {t("টেক্সটাইল / RMG", "Textile / RMG")}
+                    </button>
+                    <button
+                      type="button"
                       className={"facetpill" + (region === "global" ? " on" : "")}
                       aria-pressed={region === "global"}
                       onClick={() => {
+                        setTextileOnly(false);
                         setRegion(region === "global" ? "bd" : "global");
                         paginate(1);
                       }}
@@ -1589,13 +1615,14 @@ function App() {
                     </button>
                     <button
                       type="button"
-                      className={"facetpill" + (region === "all" && !workMode && !seniority && !freshOnly && !hideStale ? " on" : "")}
+                      className={"facetpill" + (region === "all" && !workMode && !seniority && !freshOnly && !textileOnly && !hideStale ? " on" : "")}
                       aria-pressed={region === "all"}
                       onClick={() => {
                         setRegion("all");
                         setWorkMode("");
                         setSeniority("");
                         setFreshOnly(false);
+                        setTextileOnly(false);
                         setHideStale(false);
                         paginate(1);
                       }}

@@ -467,6 +467,13 @@ DEFAULT_RADAR_TOPICS = (
         "cadence_hours": 6,
         "query": 'site:linkedin.com/posts ("hiring" OR "looking for") (Dhaka OR Bangladesh)',
     },
+    {
+        "name": "Bangladesh Textile & Buying House",
+        "sector": "private",
+        "include_social": True,
+        "cadence_hours": 6,
+        "query": '("textile" OR "garments" OR "merchandiser" OR "apparel" OR "RMG" OR "buying house") ("hiring" OR "vacancy" OR "job circular") (Dhaka OR Gazipur OR Savar OR Chattogram OR Bangladesh)',
+    },
 )
 
 

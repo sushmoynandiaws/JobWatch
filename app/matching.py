@@ -25,6 +25,7 @@ GROUPS = {
     "Skilled trades": "mechanic|technician|electrician|welder|plumber|carpenter|fitter|টেকনিশিয়ান|ইলেকট্রিশিয়ান|মেকানিক|কারিগর",
     "Transport / Security": "driver|driving|rider|courier|delivery man|security guard|security officer|watchman|গাড়িচালক|গাড়ি চালক|ড্রাইভার|নিরাপত্তা|প্রহরী",
     "Office support": "office assistant|office support|receptionist|personal assistant|data entry|clerk|typist|peon|অফিস সহকারী|অফিস সহায়ক|মুদ্রাক্ষরিক|সাঁটলিপিকার|কম্পিউটার অপারেটর",
+    "Textile / RMG": "textile|garment|garments|rmg|apparel|merchandiser|merchandising|knitting|dyeing|spinning|weaving|fabric|washing|sewing|cutting|knitwear|denim|woven|buying house|ie engineer|industrial engineering|টেক্সটাইল|গার্মেন্টস|মার্চেন্ডাইজার|নিটিং|ডাইং|স্পিনিং|উইভিং|বস্ত্র|অ্যাপারেল",
     "Operations": "supply chain|procurement|operations|logistics|garments|textile|support|customer service|স্টোর|অপারেটর",
 }
 CITIES = {

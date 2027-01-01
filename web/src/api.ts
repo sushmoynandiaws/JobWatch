@@ -490,6 +490,7 @@ const bnSubjects: Record<string, string> = {
   "Skilled trades": "কারিগরি পেশা",
   "Transport / Security": "পরিবহন ও নিরাপত্তা",
   "Office support": "অফিস সহায়তা",
+  "Textile / RMG": "টেক্সটাইল ও গার্মেন্টস",
   Operations: "অপারেশনস",
 };
 export function subjectLabel(subject: string, t: Translate) {

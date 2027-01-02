@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy import select
+from sqlalchemy.orm import load_only, selectinload
 
 from . import gateway, semantic
 from .attachments import detail, discover, html_result
@@ -57,7 +58,7 @@ def needs_refresh(job):
     row = job.analysis
     if not row or row.pdf.get("version") != VERSION:
         return True
-    delay = 1800 if row.pdf.get("status") == "error" else 86400
+    delay = 21600 if row.pdf.get("status") == "error" else 86400
     return now() - row.checked >= delay
 
 
@@ -133,10 +134,27 @@ def documents(stop, on_batch=None):
         jobs = [
             j
             for j in db.scalars(
-                select(Job).where(
+                select(Job)
+                .where(
                     Job.deadline >= today(),
                     Job.scope == "public",
                     Job.origin_kind == "feed",
+                )
+                .options(
+                    load_only(
+                        Job.id,
+                        Job.title,
+                        Job.org,
+                        Job.sector,
+                        Job.grade,
+                        Job.source,
+                        Job.url,
+                        Job.deadline,
+                        Job.info,
+                    ),
+                    selectinload(Job.analysis).load_only(
+                        Analysis.pdf, Analysis.checked
+                    ),
                 )
             )
             if needs_refresh(j)
@@ -203,13 +221,16 @@ def documents(stop, on_batch=None):
                         return
                     if result["status"] == "error" and previous.get("quote"):
                         result = {**previous, "status": "error"}
+                    new_pdf = {**result, "version": VERSION}
                     with Session.begin() as db:
                         row = db.get(Analysis, job.id) or Analysis(job_id=job.id)
-                        row.pdf = {**result, "version": VERSION}
+                        row.pdf = new_pdf
                         row.checked = now()
                         db.add(row)
-                    changed += 1
-                if changed >= 25 and on_batch:
+                    # Only re-run full match_all when readable evidence/grade actually changed.
+                    if result.get("status") != "error" and new_pdf != previous:
+                        changed += 1
+                if changed >= 100 and on_batch:
                     on_batch()
                     changed = 0
                 if not stop.is_set():

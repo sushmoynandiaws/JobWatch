@@ -665,7 +665,7 @@ def run_watch(
         with worker.matching_lock, Session.begin() as tx:
             u = tx.get(User, user_id)
             if u and u.active:
-                worker.alert_matches(tx, u, worker.open_jobs(tx, u.id))
+                worker.alert_matches(tx, u, worker.open_jobs(tx, u.id, compact=True))
                 companion.sync_user_auto_reminders(tx, u)
         vector_rag.reverse_match_many(persisted_ids)
 

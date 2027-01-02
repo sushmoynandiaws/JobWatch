@@ -12,10 +12,12 @@ import httpx
 import numpy as np
 from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import load_only, selectinload
 
 from . import career_ai, liveness, matching, messaging, net_guard
 from .db import (
     AgentWatch,
+    Analysis,
     Job,
     JobVector,
     Notice,
@@ -546,51 +548,65 @@ def backfill_open_jobs(batch_size: int = 25, max_jobs: int = 150) -> dict:
         cur_ts = now()
         pg = has_pgvector()
 
-        # Phase A (short read): inspect open public jobs & existing JobVector fingerprints
+        # Phase A (short read): fetch ONLY open public jobs missing a vector (avoids full-table egress)
+        open_conds = (
+            Job.scope == "public",
+            Job.liveness != "dead",
+            Job.deadline >= cur_today,
+            or_(Job.closes.is_(None), Job.closes > cur_ts),
+        )
+        missing_cond = (
+            or_(JobVector.job_id.is_(None), text("job_vectors.embedding IS NULL"))
+            if pg
+            else JobVector.job_id.is_(None)
+        )
         with Session() as rdb:
-            open_list = list(
+            total_open = int(
+                rdb.scalar(select(func.count(Job.id)).where(*open_conds)) or 0
+            )
+            missing_rows = list(
                 rdb.scalars(
                     select(Job)
-                    .where(
-                        Job.scope == "public",
-                        Job.deadline >= cur_today,
-                        or_(Job.closes.is_(None), Job.closes > cur_ts),
+                    .outerjoin(JobVector, JobVector.job_id == Job.id)
+                    .where(*open_conds, missing_cond)
+                    .options(
+                        load_only(
+                            Job.id,
+                            Job.title,
+                            Job.org,
+                            Job.sector,
+                            Job.grade,
+                            Job.location,
+                            Job.info,
+                        ),
+                        selectinload(Job.analysis).load_only(Analysis.pdf),
                     )
                     .order_by(Job.first_seen.desc(), Job.id)
+                    .limit(cap)
                 )
             )
-            if pg:
-                existing_fp = {
-                    str(jid): str(fp)
-                    for jid, fp in rdb.execute(
-                        text(
-                            "SELECT job_id, fingerprint FROM job_vectors WHERE embedding IS NOT NULL"
-                        )
+            if len(missing_rows) >= cap:
+                missing_total = int(
+                    rdb.scalar(
+                        select(func.count(Job.id))
+                        .outerjoin(JobVector, JobVector.job_id == Job.id)
+                        .where(*open_conds, missing_cond)
                     )
-                }
+                    or len(missing_rows)
+                )
             else:
-                existing_fp = {
-                    str(jid): str(fp)
-                    for jid, fp in rdb.execute(
-                        select(JobVector.job_id, JobVector.fingerprint)
-                    )
-                }
+                missing_total = len(missing_rows)
 
-        stale: list[tuple[str, str, str]] = []
-        skipped = 0
-        for job in open_list:
+        todo: list[tuple[str, str, str]] = []
+        skipped = max(0, total_open - missing_total)
+        for job in missing_rows:
             content = job_text_for_embedding(job)
             if not content:
                 skipped += 1
                 continue
-            fp = _fingerprint(content)
-            if existing_fp.get(job.id) == fp:
-                skipped += 1
-                continue
-            stale.append((job.id, fp, content))
+            todo.append((job.id, _fingerprint(content), content))
 
-        todo = stale[:cap]
-        remaining = max(0, len(stale) - len(todo))
+        remaining = max(0, missing_total - len(missing_rows))
         embedded = 0
 
         # Phase B & C: embed in chunks with ZERO open DB lock, then short write tx per chunk
@@ -642,7 +658,7 @@ def backfill_open_jobs(batch_size: int = 25, max_jobs: int = 150) -> dict:
                     embedded += 1
 
         return {
-            "checked": len(open_list),
+            "checked": total_open,
             "embedded": embedded,
             "skipped": skipped,
             "remaining": remaining,

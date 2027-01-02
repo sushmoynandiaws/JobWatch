@@ -368,7 +368,7 @@ def build_briefing(db, user) -> tuple[str, str] | None:
     urgent_cutoff = (cur_date + timedelta(days=3)).isoformat()
     today_iso = cur_date.isoformat()
 
-    jobs = worker.open_jobs(db, user.id)
+    jobs = worker.open_jobs(db, user.id, compact=True)
     by_id = {j.id: j for j in jobs}
 
     # 1. Urgent saved/preparing deadlines within 72h not yet marked applied/dismissed

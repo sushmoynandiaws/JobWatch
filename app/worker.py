@@ -4,7 +4,7 @@ import threading
 from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import delete, or_, select, text
-from sqlalchemy.orm import defer, load_only, selectinload
+from sqlalchemy.orm import defer, lazyload, load_only, selectinload
 
 from . import enrichment
 from .db import (
@@ -186,9 +186,9 @@ def _maybe_kick_vector_backfill() -> None:
         global _vec_catchup_backoff
         try:
             res = vector_rag.backfill_open_jobs(batch_size=25, max_jobs=200)
-            _vec_catchup_backoff = 60 if int(res.get("remaining") or 0) > 0 else 600
+            _vec_catchup_backoff = 120 if int(res.get("remaining") or 0) > 0 else 1800
         except Exception as exc:  # noqa: BLE001 - isolate background catchup
-            _vec_catchup_backoff = 600
+            _vec_catchup_backoff = 1800
             log.warning("Background vector catchup failed: %s", type(exc).__name__)
 
     threading.Thread(target=_run, daemon=True).start()
@@ -546,7 +546,21 @@ def tail_recent_jobs(since_ts: int) -> int:
                     Job.deadline >= today(),
                     Job.first_seen > since_ts,
                 )
+                .options(
+                    lazyload(Job.analysis),
+                    load_only(
+                        Job.id,
+                        Job.scope,
+                        Job.title,
+                        Job.org,
+                        Job.source,
+                        Job.sector,
+                        Job.location,
+                        Job.first_seen,
+                    ),
+                )
                 .order_by(Job.first_seen.asc(), Job.id.asc())
+                .limit(25)
             )
         )
     max_ts = since_ts
@@ -601,13 +615,11 @@ def loop(stop, task):
             log.error("%s worker %s", task, type(exc).__name__)
         if task == "sync":
             run_now.wait(MINUTES * 60)
-        elif task == "custom_sources":
-            stop.wait(20)
-        elif task == "scout":
+        elif task in ("custom_sources", "scout"):
             stop.wait(60)
         elif task == "radar":
             stop.wait(120)
         elif task == "briefings":
             stop.wait(300)
         else:
-            stop.wait(8 if task == "telegram" else 3)
+            stop.wait(15)

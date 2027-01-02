@@ -4,6 +4,7 @@ import re
 import unicodedata
 
 from sqlalchemy import or_, select
+from sqlalchemy.orm import lazyload, load_only
 
 from .db import Job, Session
 from .sources import today
@@ -382,7 +383,25 @@ def backfill_facets(batch_size: int = 250, recompute: bool = False) -> int:
                     ]
                 )
             rows = list(
-                db.scalars(select(Job).where(*conds).order_by(Job.id).limit(chunk))
+                db.scalars(
+                    select(Job)
+                    .where(*conds)
+                    .options(
+                        lazyload(Job.analysis),
+                        load_only(
+                            Job.id,
+                            Job.title,
+                            Job.info,
+                            Job.location,
+                            Job.raw_excerpt,
+                            Job.work_mode,
+                            Job.seniority,
+                            Job.salary_text,
+                        ),
+                    )
+                    .order_by(Job.id)
+                    .limit(chunk)
+                )
             )
             if not rows:
                 break

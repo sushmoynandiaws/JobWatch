@@ -547,11 +547,11 @@ def live_search(
             job_ids.extend(new_ids)
         # Include any already-cataloged or merged public jobs whose URL appeared in live hits
         if hit_curls:
-            for cand in tx.scalars(
-                select(Job).where(Job.scope == "public", Job.deadline >= today())
+            for cand_id, cand_url in tx.execute(
+                select(Job.id, Job.url).where(Job.scope == "public", Job.deadline >= today())
             ):
-                if dedup.canonical_url(cand.url or "") in hit_curls and cand.id not in job_ids:
-                    job_ids.append(cand.id)
+                if dedup.canonical_url(cand_url or "") in hit_curls and cand_id not in job_ids:
+                    job_ids.append(cand_id)
         run_row = tx.get(AgentRun, run_id)
         if run_row:
             run_row.queries_used = queries_used
@@ -567,7 +567,7 @@ def live_search(
         with worker.matching_lock, Session.begin() as tx:
             u = tx.get(User, user_id)
             if u and u.active:
-                worker.alert_matches(tx, u, worker.open_jobs(tx, u.id))
+                worker.alert_matches(tx, u, worker.open_jobs(tx, u.id, compact=True))
         vector_rag.reverse_match_many(job_ids)
 
     return {

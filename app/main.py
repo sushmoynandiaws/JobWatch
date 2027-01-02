@@ -1487,7 +1487,7 @@ def state(req: Request, u=OPTIONAL, db=DB):
     )
     response = JSONResponse(payload, headers={"ETag": etag})
     if share:
-        _guest_state = (etag, cur_ts + 30, response.body)
+        _guest_state = (etag, cur_ts + 300, response.body)
     return response
 
 

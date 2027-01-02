@@ -1356,3 +1356,25 @@ def test_state_etag_304_compact_payload_and_detail_isolation():
     assert c1.get("/api/jobs/det-priv-1/detail").status_code == 200
     assert c2.get("/api/jobs/det-priv-1/detail").status_code == 404
     assert make_client().get("/api/jobs/det-priv-1/detail").status_code == 404
+
+
+def test_enrichment_documents_skips_match_all_on_unchanged_errors(monkeypatch):
+    import threading
+
+    from app import enrichment
+
+    seed_job("err-doc-1", "SPA Role One", url="https://bdjobs.com/h/details/111", source="BDJobs.com Official")
+    seed_job("err-doc-2", "SPA Role Two", url="https://bdjobs.com/h/details/222", source="BDJobs.com Official")
+
+    monkeypatch.setattr(enrichment.time, "sleep", lambda _: None)
+    monkeypatch.setattr(enrichment.gateway, "provider", lambda: "off")
+    monkeypatch.setattr(enrichment, "detail", lambda _c, _u: (_ for _ in ()).throw(RuntimeError("no html")))
+
+    batch_calls = 0
+
+    def on_batch():
+        nonlocal batch_calls
+        batch_calls += 1
+
+    enrichment.documents(threading.Event(), on_batch=on_batch)
+    assert batch_calls == 0

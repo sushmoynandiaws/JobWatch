@@ -233,6 +233,7 @@ def extract_jsonld_jobs(
     source_name: str,
     default_sector: str = "private",
     origin_kind: str = "admin_source",
+    recent_rolling_days: int = 0,
 ) -> list[dict]:
     """Extract schema.org/JobPosting entries from JSON-LD script tags."""
     html = (
@@ -263,6 +264,17 @@ def extract_jsonld_jobs(
         if len(title) < 3:
             continue
         day, closes = _parse_iso_deadline(p.get("validThrough"))
+        rolling = False
+        if not p.get("validThrough") and recent_rolling_days:
+            posted, _ = _parse_iso_deadline(p.get("datePosted"))
+            if (
+                posted
+                and 0
+                <= (date.fromisoformat(cur_today) - date.fromisoformat(posted)).days
+                <= recent_rolling_days
+            ):
+                day = (date.fromisoformat(cur_today) + timedelta(days=30)).isoformat()
+                rolling = True
         if not day or day < cur_today:
             continue
         org = _extract_org(p, source_name)
@@ -280,7 +292,7 @@ def extract_jsonld_jobs(
                 item_url = page_url
 
         info_parts = [x for x in (salary, desc[:260]) if x]
-        if urlsplit(page_url).hostname == "www.bdtechjobs.com":
+        if rolling or urlsplit(page_url).hostname == "www.bdtechjobs.com":
             # The board sets schema validity even when the application deadline is unspecified.
             info_parts.insert(0, "Rolling ATS opening")
         info = " · ".join(info_parts)[:350]

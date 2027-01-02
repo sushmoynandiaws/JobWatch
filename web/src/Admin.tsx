@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { SponsorAdmin } from "./Sponsors";
+import { ITDirectory } from "./ITDirectory";
 import {
   AlertTriangle,
   Check,
@@ -1212,6 +1213,7 @@ export function Admin({
                   : t("নতুন ডাইনামিক উৎস যুক্ত করুন", "Add dynamic source")}
               </button>
             </div>
+            <ITDirectory t={t} />
             {presets.length > 0 && (
               <div className="subsection">
                 <h3>

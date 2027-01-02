@@ -1068,7 +1068,11 @@ def fetch_custom_source(
     if config is None:
         config = {}
 
-    if kind == "rss":
+    if kind == "career":
+        from .it_careers import fetch_career
+
+        rows, warns = fetch_career(client, name, url, config)
+    elif kind == "rss":
         rows, warns = _fetch_rss(client, name, url, sector, config)
     elif kind == "sitemap":
         rows, warns = _fetch_sitemap(client, name, url, sector, config)

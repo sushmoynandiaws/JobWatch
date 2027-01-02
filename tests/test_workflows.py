@@ -97,6 +97,44 @@ def add_jobs():
         )
 
 
+def test_it_company_links_are_private_and_admin_controlled():
+    c = client()
+    route = "/api/admin/it-companies"
+    assert c.get(route).status_code in (401, 403)
+    uid = signup(c, "career-admin@example.org")
+    with db.Session.begin() as tx:
+        tx.add(
+            db.ITCompany(
+                id="12-01-901", name="Example Studio", website="https://example.org"
+            )
+        )
+    data = {"url": "https://example.org/careers"}
+    link = route + "/12-01-901/links"
+    assert c.post(link, json=data).status_code == 403
+    with db.Session.begin() as tx:
+        tx.get(db.User, uid).admin = True
+    assert c.get(route + "?view=missing").json()["total"] == 1
+    assert c.post(link, json={"url": "https://127.0.0.1/jobs"}).status_code == 400
+    assert c.post(link, json=data).status_code == 200
+    assert c.post(link, json=data).status_code == 409
+    result = c.get(route + "?q=example&view=linked").json()
+    board = result["companies"][0]["boards"][0]
+    assert board["enabled"]
+    assert not any(
+        s["name"] == board["name"] for s in c.get("/api/state").json()["sources"]
+    )
+    with db.Session.begin() as tx:
+        tx.get(db.Source, board["name"]).error = "HTTP 403"
+    assert c.get(route + "?view=retry").json()["total"] == 1
+    assert (
+        c.put(
+            "/api/admin/sources/" + board["name"], json={"enabled": False}
+        ).status_code
+        == 200
+    )
+    assert not c.get(route).json()["companies"][0]["boards"][0]["enabled"]
+
+
 def test_accounts_and_ownership():
     a, b = client(), client()
     signup(a, "one@example.org")

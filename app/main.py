@@ -64,6 +64,7 @@ from .db import (
     CaptureEvent,
     Delivery,
     EmployerSubmission,
+    ITCompany,
     Job,
     JobVector,
     Notice,
@@ -1084,7 +1085,113 @@ def source_dict(s):
 
 
 def sources(db):
-    return [source_dict(s) for s in db.scalars(select(Source).order_by(Source.name))]
+    # Company scans are paginated separately. Keep public /state independent of directory size.
+    return [
+        source_dict(s)
+        for s in db.scalars(
+            select(Source).where(Source.kind != "career").order_by(Source.name)
+        )
+    ]
+
+
+@app.get("/api/admin/it-companies")
+def it_companies(q: str = "", view: str = "all", page: int = 1, u=ADMIN, db=DB):
+    query = select(ITCompany)
+    term = q.strip()[:100]
+    if term:
+        query = query.where(
+            ITCompany.name.icontains(term, autoescape=True)
+            | ITCompany.website.icontains(term, autoescape=True)
+        )
+    if view == "linked":
+        query = query.where(ITCompany.boards[0].as_string().is_not(None))
+    elif view == "missing":
+        query = query.where(ITCompany.boards[0].as_string().is_(None))
+    elif view == "pending":
+        query = query.where(ITCompany.status == "pending")
+    elif view == "retry":
+        retry = select(Source.config["_company"].as_string()).where(
+            Source.kind == "career",
+            or_(
+                Source.error.is_not(None),
+                Source.config["scan_status"]
+                .as_string()
+                .in_(["detail_retry", "pagination_retry", "needs_review"]),
+            ),
+        )
+        query = query.where(
+            or_(
+                ~ITCompany.status.in_(
+                    ["linked", "pending", "no_website", "no_link_found"]
+                ),
+                ITCompany.id.in_(retry),
+            )
+        )
+    limit = 15
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    companies = list(
+        db.scalars(
+            query.order_by(ITCompany.name, ITCompany.id)
+            .limit(limit)
+            .offset((max(1, min(page, 100000)) - 1) * limit)
+        )
+    )
+    links = {link for c in companies for link in c.boards or []}
+    sources_by_url = {}
+    if links:
+        variants = {url.rstrip("/") for url in links} | {
+            url.rstrip("/") + "/" for url in links
+        }
+        for s in db.scalars(select(Source).where(Source.url.in_(variants))):
+            sources_by_url[dedup.canonical_url(s.url)] = source_dict(s)
+    return dict(
+        total=total,
+        limit=limit,
+        companies=[
+            dict(
+                id=c.id,
+                name=c.name,
+                website=c.website,
+                status=c.status,
+                checked=c.checked,
+                boards=[
+                    sources_by_url.get(dedup.canonical_url(url), dict(url=url))
+                    for url in c.boards or []
+                ],
+            )
+            for c in companies
+        ],
+    )
+
+
+class CompanyCareerLink(BaseModel):
+    url: str = Field(min_length=8, max_length=1000)
+
+
+@app.post("/api/admin/it-companies/{key}/links")
+def add_company_link(key: str, data: CompanyCareerLink, u=ADMIN, db=DB):
+    from . import it_directory, it_careers
+
+    company = db.get(ITCompany, key, with_for_update=True)
+    if company is None:
+        raise HTTPException(404, "Company not found.")
+    url = it_careers.clean_url(data.url)
+    if not url or not data.url.strip().startswith("https://"):
+        raise HTTPException(400, "Enter a public HTTPS career link.")
+    if len(company.boards or []) >= 12:
+        raise HTTPException(400, "Review existing links first.")
+    # The crawler validates and pins DNS when it fetches the link. No request in this transaction.
+    if any(
+        it_directory.board_key(url) == it_directory.board_key(v)
+        for v in company.boards or []
+    ):
+        raise HTTPException(409, "Already registered for this company.")
+    company.boards = [*(company.boards or []), url]
+    company.status = "linked"
+    it_directory.register(db, [company])
+    db.add(Audit(actor=u.email, action=f"Added career link for {company.id}"))
+    db.commit()
+    return {"ok": True}
 
 
 def watch_dict(w):
@@ -3023,7 +3130,7 @@ def update_admin_source(name: str, data: SourceUpdate, u=ADMIN, db=DB):
         src.enabled = data.enabled
     # Invalidate pending responses and stale HTTP validators on an admin edit.
     src.lease_token = src.lease_until = src.resume_at = None
-    src.config = {k: v for k, v in (src.config or {}).items() if not k.startswith("_") or (k == "_cursor" and not src.custom)}
+    src.config = {k: v for k, v in (src.config or {}).items() if not k.startswith("_") or (k == "_cursor" and not src.custom) or (k == "_company" and src.kind == "career")}
     if src.enabled:
         src.config["_bandit"] = {"next_due": 0}
     db.add(
@@ -3039,7 +3146,7 @@ def update_admin_source(name: str, data: SourceUpdate, u=ADMIN, db=DB):
 @app.delete("/api/admin/sources/{name}")
 def delete_admin_source(name: str, u=ADMIN, db=DB):
     src = db.get(Source, name)
-    if name in FEEDS or (src and not src.custom):
+    if name in FEEDS or (src and (not src.custom or src.kind == "career")):
         raise HTTPException(
             400, "Built-in sources cannot be deleted. Pause them instead."
         )

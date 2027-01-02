@@ -94,6 +94,15 @@ jobs:
           fi
           uv run --no-sync python -m app.crawler_cli --group "$GROUP" --max-boards 32 --workers 6
 
+      - name: Refresh the Bangladesh IT directory and poll due company sites
+        if: steps.guard.outputs.configured == 'true' && (github.event.schedule == '7,22,37,52 * * * *' || inputs.group == 'all')
+        timeout-minutes: 12
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CRAWLER_QUEUE_ONLY: "1"
+          JOB_SEMANTIC: "0"
+        run: uv run --no-sync python -m app.it_directory
+
       - name: Check the delivery worker after the crawl
         if: always() && steps.guard.outputs.configured == 'true'
         run: |

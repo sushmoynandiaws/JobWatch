@@ -22,7 +22,8 @@ GROUPS = {
         "data scientist|data analyst|data science|machine learning|artificial intelligence|"
         "ai engineer|ml engineer|ai/ml|ai developer|business intelligence|information systems|"
         "android engineer|ios engineer|mobile engineer|ui/ux|ux designer|ui designer|"
-        "solution architect|solutions architect|technical writer|কম্পিউটার বিজ্ঞান|প্রোগ্রামার|"
+        "solution architect|solutions architect|technical writer|prompt engineer|ai automation|"
+        "generative ai|genai|ui ux|ux/ui|ios developer|flutter|react native|কম্পিউটার বিজ্ঞান|প্রোগ্রামার|"
         "আইটি|আইসিটি|কম্পিউটার সায়েন্স|সফটওয়্যার|ডেভেলপার|ডাটাবেজ|নেটওয়ার্ক"
     ),
     "Finance / Accounting": "account|accounts|accountant|accounting|finance|financial|audit|auditor|banking|cashier|হিসাব|হিসাবরক্ষক|অর্থ|ব্যাংক|ক্যাশিয়ার",
@@ -217,7 +218,7 @@ def _it_role(title, info, education=""):
     role = normalize(title)
     if _NON_TECH_ROLE.search(role):
         # A software sales vacancy isn't a developer role. Preserve technical pre-sales.
-        return bool(
+        return subject_match(role, "CSE / IT") and bool(
             re.search(
                 r"\b(?:engineer|developer|architect|it support|programmer)\b", role
             )

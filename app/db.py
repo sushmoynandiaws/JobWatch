@@ -222,6 +222,26 @@ class Source(Base):
     resume_at = Column(Integer)
 
 
+class ITCompany(Base):
+    """Directory entries are independent of enabled sources and published vacancies."""
+    __tablename__ = "it_companies"
+    id = Column(String, primary_key=True)
+    name = Column(String, nullable=False)
+    website = Column(String, default="")
+    boards = Column(JSON, default=list)
+    status = Column(String, default="pending")
+    checked = Column(Integer, default=0)
+    next_check = Column(Integer, default=0, index=True)
+
+
+class ITDirectoryState(Base):
+    __tablename__ = "it_directory_state"
+    id = Column(String, primary_key=True)
+    seed = Column(String, default="")
+    page = Column(Integer, default=1)
+    next_check = Column(Integer, default=0)
+
+
 class Saved(Base):
     __tablename__ = "saved"
     user_id = Column(ForeignKey("users.id"), primary_key=True)

@@ -224,7 +224,7 @@ def _poll(name, feeds, force):
         return _finish(src, [], {}, {}, "Write: " + type(exc).__name__)
 
 
-def _eligible_boards(feeds, custom, names, ts, force, limit):
+def _eligible_boards(feeds, custom, names, ts, force, limit, careers=False):
     """Filter and prioritize in SQL before transferring source configs and cursors."""
     eligible = (~Source.custom) & Source.name.in_(feeds)
     if custom:
@@ -236,6 +236,11 @@ def _eligible_boards(feeds, custom, names, ts, force, limit):
     )
     if names is not None:
         query = query.where(Source.name.in_(names))
+    elif careers:
+        query = query.where(Source.kind == "career")
+    else:
+        # A separate bounded pass keeps thousands of employer pages from delaying BD feeds.
+        query = query.where(Source.kind != "career")
     if not force:
         minutes = case(
             (Source.interval_min == 0, 60),
@@ -262,6 +267,7 @@ def run(
     workers=6,
     stop=None,
     force=False,
+    careers=False,
 ):
     """Poll oldest due boards first. Each host is serial, independent hosts run concurrently."""
     feeds = feeds or {}
@@ -276,7 +282,7 @@ def run(
             .where(Source.resume_at <= ts)
             .values(enabled=True, resume_at=None)
         )
-        boards = list(tx.scalars(_eligible_boards(feeds, custom, names, ts, force, limit)))
+        boards = list(tx.scalars(_eligible_boards(feeds, custom, names, ts, force, limit, careers)))
     if callable(custom):
         boards = [s for s in boards if not s.custom or custom(s)]
     due = boards[:limit]

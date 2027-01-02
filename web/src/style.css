@@ -771,6 +771,26 @@ dialog::backdrop {
 .admin h1 {
   font-size: 32px;
 }
+.itdir {
+  padding: 18px 0;
+  border-block: 1px solid var(--line);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.itdirfilters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.itdirfilters input { flex: 2 1 220px; min-width: 0; }
+.itdirfilters select { flex: 1 1 170px; min-width: 0; }
+.itdir article { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.itdir .adminrow { padding: 6px 0; border: 0; }
+.itdir .watchactions { flex: 0 0 auto; min-width: 0; }
+.itdir .meta svg { width: 13px; height: 13px; vertical-align: middle; }
+.itdir article small { display: block; }
+.itdir .meta .itdiradd { margin-left: auto; padding: 4px 6px; color: var(--green); font-size: 12px; }
+.itdir article form { margin: 8px 0; }
 .adminrow {
   display: flex;
   flex-wrap: wrap;

@@ -875,6 +875,7 @@ function App() {
   const [detailExtras, setDetailExtras] = useState<
     Record<string, JobDetailExtra>
   >({});
+  const pendingDetailId = useRef("");
   const shareHandled = useRef(false);
   const timer = useRef(0),
     serial = useRef(0),
@@ -903,6 +904,14 @@ function App() {
       state(data);
       setLiveNewJobs(0);
       fail(false);
+      if (pendingDetailId.current) {
+        const hit = data.jobs.find((v) => v.id === pendingDetailId.current);
+        pendingDetailId.current = "";
+        if (hit) {
+          select(hit);
+          open("detail");
+        }
+      }
       const id = data.user?.id;
       if (id) {
         const key = "latest:" + id;
@@ -2007,10 +2016,11 @@ function App() {
                         if (row.count === 1) {
                           const found = s.jobs.find((v) => v.id === row.jobId);
                           if (found) {
-                            select(found);
+                            detail(found);
                             return;
                           }
-                          void reload();
+                          pendingDetailId.current = row.jobId;
+                          void reload(true);
                         } else {
                           query(row.orgQuery);
                           paginate(1);

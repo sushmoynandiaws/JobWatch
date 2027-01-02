@@ -1001,6 +1001,7 @@ def fetch_ats(
         board_token,
         source_name=name,
         sector=sector,
+        max_age_days=int(config.get("max_age_days") or 0),
         location_filter=str(
             config.get("location_filter") or structured_jobs.DEFAULT_LOCATION_FILTER
         ),

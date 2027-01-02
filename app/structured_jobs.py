@@ -22,6 +22,8 @@ ATS_PROVIDERS = (
     "bamboohr",
     "recruitee",
     "breezy",
+    "easyjobs",
+    "trakstar",
     "json_feed",
 )
 # Permits Workday's tenant|wdN|site token format; fetch_ats_jobs enforces stricter per-provider syntax.
@@ -278,6 +280,9 @@ def extract_jsonld_jobs(
                 item_url = page_url
 
         info_parts = [x for x in (salary, desc[:260]) if x]
+        if urlsplit(page_url).hostname == "www.bdtechjobs.com":
+            # The board sets schema validity even when the application deadline is unspecified.
+            info_parts.insert(0, "Rolling ATS opening")
         info = " · ".join(info_parts)[:350]
         sector = (
             "govt"
@@ -464,6 +469,10 @@ def validate_ats_token(provider: str, token: str) -> str:
             f"Unsupported ATS provider '{prov}'. Choose one of: {', '.join(ATS_PROVIDERS)}."
         )
     tok = (token or "").strip()
+    if prov in {"easyjobs", "trakstar"} and not re.fullmatch(
+        r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", tok
+    ):
+        raise ValueError("Invalid careers subdomain.")
     if prov == "workday":
         if not _WORKDAY_TOKEN_RE.fullmatch(tok):
             raise ValueError(
@@ -519,6 +528,56 @@ def _parse_workable_items(payload: dict, token: str, source_name: str) -> list[d
     return out
 
 
+def _easyjobs_items(payload, token, source):
+    data = payload.get("data") or {}
+    company = data.get("company") or {}
+    jobs = data.get("jobs")
+    if not isinstance(jobs, list):
+        raise TypeError("Unexpected Easy.jobs board format")
+    for job in jobs:
+        slug = str(job.get("slug") or "")
+        if not re.fullmatch(r"[\w-]+", slug):
+            continue
+        address = job.get("address") or {}
+        place = list(
+            dict.fromkeys(
+                (address.get(k) or {}).get("name") for k in ("city", "state", "country")
+            )
+        )
+        mode = str(job.get("job_type") or "")
+        if "remote" in mode.lower():
+            place.extend(
+                c.get("name")
+                for c in job.get("remoteCountries") or []
+                if isinstance(c, dict)
+            )
+        yield {
+            "title": job.get("title") or "",
+            "url": f"https://{token}.easy.jobs/{slug}",
+            "location": ", ".join(p for p in place if p),
+            "workplace": mode,
+            "description": mode,
+            "org": company.get("name") or source,
+            "close_at": job.get("expire_at"),
+        }
+
+
+def _trakstar_items(body, token, source):
+    soup = BeautifulSoup(body, "html.parser")
+    for link in soup.find_all("a", href=re.compile(r"^/jobs/[a-zA-Z0-9_-]+/?$")):
+        title = link.select_one(".js-job-list-opening-name")
+        location = link.select_one(".js-job-list-opening-loc")
+        if not title or not location:
+            continue
+        yield {
+            "title": title.get_text(" ", strip=True),
+            "url": f"https://{token}.hire.trakstar.com" + link["href"],
+            "location": re.sub(r"\s+,", ",", location.get_text(" ", strip=True)),
+            "description": "",
+            "org": source,
+        }
+
+
 def fetch_ats_jobs(
     client,
     ats_provider: str,
@@ -527,6 +586,7 @@ def fetch_ats_jobs(
     source_name: str,
     sector: str = "private",
     location_filter: str = DEFAULT_LOCATION_FILTER,
+    max_age_days: int = 0,
     etag: str | None = None,
     last_modified: str | None = None,
     fetch_meta: dict | None = None,
@@ -641,16 +701,20 @@ def fetch_ats_jobs(
         except (json.JSONDecodeError, ValueError) as exc:
             raise ValueError("Malformed JSON from bamboohr ATS board.") from exc
     else:
-        if provider == "greenhouse":
-            api_url = f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true"
+        if provider == "easyjobs":
+            api_url = f"https://{token}.easy.jobs/api/career/home"
+        elif provider == "trakstar":
+            api_url = f"https://{token}.hire.trakstar.com/"
+        elif provider == "greenhouse":
+            api_url = (
+                f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true"
+            )
         elif provider == "lever":
             api_url = f"https://api.lever.co/v0/postings/{token}?mode=json"
         elif provider == "ashby":
             api_url = f"https://api.ashbyhq.com/posting-api/job-board/{token}"
         elif provider == "smartrecruiters":
-            api_url = (
-                f"https://api.smartrecruiters.com/v1/companies/{token}/postings?limit=50"
-            )
+            api_url = f"https://api.smartrecruiters.com/v1/companies/{token}/postings?limit=50"
         elif provider == "recruitee":
             api_url = f"https://{token}.recruitee.com/api/offers"
         elif provider == "breezy":
@@ -664,7 +728,9 @@ def fetch_ats_jobs(
                 api_url,
                 etag=etag,
                 last_modified=last_modified,
-                allowed_types=("application/json",),
+                allowed_types=("text/html",)
+                if provider == "trakstar"
+                else ("application/json",),
             )
         except net_guard.UnsafeURL as exc:
             if provider == "greenhouse" and "byte limit" in str(exc).lower():
@@ -687,7 +753,11 @@ def fetch_ats_jobs(
         if ctype == "304":
             return [], []
         try:
-            payload = json.loads(body.decode("utf-8", errors="replace"))
+            payload = (
+                body
+                if provider == "trakstar"
+                else json.loads(body.decode("utf-8", errors="replace"))
+            )
         except (json.JSONDecodeError, ValueError) as exc:
             raise ValueError(f"Malformed JSON from {provider} ATS board.") from exc
 
@@ -697,7 +767,11 @@ def fetch_ats_jobs(
     )
 
     normalized_items: list[dict] = []
-    if provider == "greenhouse":
+    if provider == "easyjobs":
+        normalized_items.extend(_easyjobs_items(payload, token, source_name))
+    elif provider == "trakstar":
+        normalized_items.extend(_trakstar_items(payload, token, source_name))
+    elif provider == "greenhouse":
         for item in (payload.get("jobs") or [])[:100]:
             loc = (
                 (item.get("location") or {}).get("name", "")
@@ -786,6 +860,14 @@ def fetch_ats_jobs(
         for item in (payload.get("content") or [])[:100]:
             if not isinstance(item, dict):
                 continue
+            if max_age_days and item.get("releasedDate"):
+                posted, _ = _parse_iso_deadline(item["releasedDate"])
+                if (
+                    posted
+                    and (date.fromisoformat(today()) - date.fromisoformat(posted)).days
+                    > max_age_days
+                ):
+                    continue
             pid = str(item.get("id") or "").strip()
             comp = item.get("company") if isinstance(item.get("company"), dict) else {}
             comp_id = str(comp.get("identifier") or token).strip()
@@ -1100,6 +1182,11 @@ def detect_board(url: str) -> dict | None:
     )
 
     # Path-slug ATS providers
+    for suffix, provider in ((".hire.trakstar.com", "trakstar"), (".easy.jobs", "easyjobs")):
+        if host.endswith(suffix):
+            subdomain = host.removesuffix(suffix)
+            if subdomain not in {"app", "www", "api"} and re.fullmatch(r"[a-z0-9][a-z0-9-]*", subdomain):
+                return _ats(provider, subdomain, subdomain)
     if first_slug and host in (
         "boards.greenhouse.io",
         "job-boards.greenhouse.io",

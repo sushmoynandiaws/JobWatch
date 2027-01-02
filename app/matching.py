@@ -7,7 +7,24 @@ from .sources import normalize, today
 
 # Personal interests, not proof of eligibility. Free-text terms work outside this list.
 GROUPS = {
-    "CSE / IT": "cse|cs|it|ict|software|developer|programmer|data engineer|database|system engineer|system analyst|network|cyber|devops|web design|computer science|information technology|computer engineering|cybersecurity|কম্পিউটার বিজ্ঞান|প্রোগ্রামার|আইটি|আইসিটি|কম্পিউটার সায়েন্স|সফটওয়্যার",
+    "CSE / IT": (
+        "cse|cs|it|ict|software|developer|programmer|data engineer|database|system engineer|"
+        "system analyst|network|cyber|devops|web design|computer science|information technology|"
+        "computer engineering|cybersecurity|frontend|front end|front-end|backend|back end|back-end|"
+        "full stack|full-stack|fullstack|web engineering|platform engineer|systems engineer|"
+        "site reliability|sre|oncall engineer|cloud engineer|cloud architect|cloud infrastructure|"
+        "cloud & infrastructure|infrastructure engineer|networking|soc analyst|noc engineer|"
+        "sqa|qa automation|test automation|qa tester|automation tester|security analyst|"
+        "data engineering|noc|erpnext|erp implementation|erp support|sap consultant|"
+        "desktop support|laptop & desktop|service desk|it support|systems administrator|"
+        "system administrator|information security|penetration tester|technology officer|"
+        "secops|devsecops|cloud security|information systems auditor|data architect|"
+        "data scientist|data analyst|data science|machine learning|artificial intelligence|"
+        "ai engineer|ml engineer|ai/ml|ai developer|business intelligence|information systems|"
+        "android engineer|ios engineer|mobile engineer|ui/ux|ux designer|ui designer|"
+        "solution architect|solutions architect|technical writer|কম্পিউটার বিজ্ঞান|প্রোগ্রামার|"
+        "আইটি|আইসিটি|কম্পিউটার সায়েন্স|সফটওয়্যার|ডেভেলপার|ডাটাবেজ|নেটওয়ার্ক"
+    ),
     "Finance / Accounting": "account|accounts|accountant|accounting|finance|financial|audit|auditor|banking|cashier|হিসাব|হিসাবরক্ষক|অর্থ|ব্যাংক|ক্যাশিয়ার",
     "Business / Marketing": "sales|marketing|brand|business|bba|mba|crm|commerce|management|বিপণন|বিক্রয়|ব্যবস্থাপনা|entrepreneurship|digital campaign",
     "Education": "lecturer|teacher|professor|instructor|teaching|education|শিক্ষক|শিক্ষিকা|প্রভাষক|অধ্যাপক|শিক্ষা|ইন্সট্রাকটর|admission officer|admissions officer|tutor|trainer|প্রশিক্ষক",
@@ -189,6 +206,29 @@ _HR_STRIP_RE = re.compile(r"\b(?:business|public) administration\b")
 _SCI_STRIP_RE = re.compile(r"\b(?:bachelor|master) of science\b")
 _SOC_STRIP_RE = re.compile(r"\b(?:business|software|sales|product) development\b")
 _IT_WORD_RE = re.compile(r"\b(?:it|It)\b")
+_NON_TECH_ROLE = re.compile(
+    r"\b(?:sales|telesales|business development|marketing|call cent(?:er|re)|"
+    r"customer care|customer relations|client acquisition|recruiter|hr|human resources)\b"
+)
+
+
+def _it_role(title, info, education=""):
+    """Use role and qualification evidence, not the employer's industry or name."""
+    role = normalize(title)
+    if _NON_TECH_ROLE.search(role):
+        # A software sales vacancy isn't a developer role. Preserve technical pre-sales.
+        return bool(
+            re.search(
+                r"\b(?:engineer|developer|architect|it support|programmer)\b", role
+            )
+        )
+    if re.search(r"\bqa engineer\b", role) and not re.search(
+        r"\b(?:apparel|textile|garments?|fabric|manufacturing|civil)\b",
+        normalize(f"{title} {info}"),
+    ):
+        return True
+    details = normalize(_IT_WORD_RE.sub("", info or ""))
+    return subject_match(f"{role} {details} {education}", "CSE / IT")
 
 
 def subject_match(text, subject):
@@ -219,7 +259,10 @@ def job_categories(
     for group in _GROUP_PATTERNS:
         if group in hits:
             continue
-        if subject_match(blob, group):
+        matched = (
+            _it_role(title, info) if group == "CSE / IT" else subject_match(blob, group)
+        )
+        if matched:
             hits.append(group)
             if len(hits) >= 3:
                 break
@@ -494,7 +537,15 @@ def assess(job, p):
     education = subject_text(quote, evidence.get("method"))
     full = text + " " + normalize(re.sub(r"\b(?:it|It)\b", "", quote))
     subject = text + " " + education
-    groups = [g for g in p["subjects"] if subject_match(subject, g)]
+    groups = [
+        g
+        for g in p["subjects"]
+        if (
+            _it_role(job.title, job.info, education)
+            if g == "CSE / IT"
+            else subject_match(subject, g)
+        )
+    ]
     if p["subjects"] and not groups:
         topics = analysis.topics if analysis else []
         if not topics or len(topics) < 2:

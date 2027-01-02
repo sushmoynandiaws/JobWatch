@@ -28,11 +28,12 @@ from .db import (
 )
 from .matching import assess, reasons, should_notify
 from .messaging import deliver, notify, telegram_updates
-from .sources import DH, FEEDS, today
+from .sources import BDJOBS_IT, DH, FEEDS, today
 
 log = logging.getLogger("jobwatch")
 MINUTES = max(15, int(os.getenv("SYNC_MINUTES", "30")))
 FAST_BUILTIN_NAMES = (
+    BDJOBS_IT,
     "BDJobs.com Official",
     "BDJobs · Textile & RMG",
     "BD Govt Job",
@@ -286,7 +287,12 @@ def before_day(job, days, hour=9, minute=0):
 
 
 def job_text(j):
-    return f"{j.title} · {j.org}\nDeadline {j.deadline} (Dhaka)\n{j.url}"
+    deadline = (
+        "No deadline listed. Check the employer's page."
+        if (j.info or "").startswith("Rolling ATS opening")
+        else f"Deadline {j.deadline} (Dhaka)"
+    )
+    return f"{j.title} · {j.org}\n{deadline}\n{j.url}"
 
 
 def alert_matches(db, user, jobs, initial=False):

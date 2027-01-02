@@ -1433,7 +1433,9 @@ function App() {
       t("স্মার্ট ব্রিফিং ইনবক্সে পাঠানো হয়েছে", "Smart briefing sent to inbox"),
     );
   const due = (j: Job) =>
-    j.closes ? datetime(j.closes) : dateLabel(j.deadline);
+    j.info?.startsWith("Rolling ATS opening")
+      ? t("শেষ তারিখ উল্লেখ নেই", "No deadline listed")
+      : j.closes ? datetime(j.closes) : dateLabel(j.deadline);
   const props = { s, t, reload, done: () => open("") };
   const ProfileButton = () => (
     <button className="primary" onClick={() => requireAuth("profile")}>
@@ -1718,26 +1720,22 @@ function App() {
                         );
                       })}
                     </select>
-                    <button
-                      type="button"
-                      className={
-                        "facetpill" +
-                        (category === "Textile / RMG" ? " on" : "")
-                      }
-                      aria-pressed={category === "Textile / RMG"}
-                      onClick={() => {
-                        const next =
-                          category === "Textile / RMG"
-                            ? "all"
-                            : "Textile / RMG";
-                        setCategory(next);
-                        if (next !== "all" && region === "global")
-                          setRegion("bd");
-                        paginate(1);
-                      }}
-                    >
-                      {t("টেক্সটাইল / RMG", "Textile / RMG")}
-                    </button>
+                    {["CSE / IT", "Textile / RMG"].map((group) => (
+                      <button
+                        key={group}
+                        type="button"
+                        className={"facetpill" + (category === group ? " on" : "")}
+                        aria-pressed={category === group}
+                        onClick={() => {
+                          const next = category === group ? "all" : group;
+                          setCategory(next);
+                          if (next !== "all" && region === "global") setRegion("bd");
+                          paginate(1);
+                        }}
+                      >
+                        {group === "CSE / IT" ? group : t("টেক্সটাইল / RMG", group)}
+                      </button>
+                    ))}
                     <button
                       type="button"
                       className={
@@ -2322,7 +2320,7 @@ function App() {
                               )}
                               <span>
                                 <Clock3 />
-                                {dateLabel(j.deadline)}
+                                {due(j)}
                               </span>
                             </div>
                             {current === "saved" && user && (

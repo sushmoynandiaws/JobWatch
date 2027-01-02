@@ -581,7 +581,10 @@ def test_boards_catalog_schema_and_sync_idempotency():
     catalog_path = m.dynamic_sources.BOARD_CATALOG_PATH
     assert catalog_path.is_file()
     entries = json.loads(catalog_path.read_text(encoding="utf-8"))
-    assert 20 <= len(entries) <= 35
+    assert len(entries) >= 51
+    assert {"Brain Station 23", "Therap (BD) Ltd.", "Optimizely", "Kaz Software"} <= {
+        item["name"] for item in entries
+    }
 
     names = set()
     for item in entries:
@@ -1232,6 +1235,148 @@ def test_bdjobs_official_and_unjobs_bd_adapters():
         "Software Engineer (Python)", "Dhaka Fintech", "B.Sc in CSE", "BDJobs · Sectors"
     )
     assert "CSE / IT" in cats
+
+
+def test_bangladesh_cse_feed_sweeps_pages_and_filters_non_technical_roles():
+    from app import matching, sources
+
+    pages = []
+
+    def handler(req):
+        assert req.url.params["category"] == "8"
+        page = int(req.url.params["pg"])
+        pages.append(page)
+        role = {
+            "Jobid": str(page),
+            "jobTitle": "Backend Engineer",
+            "companyName": "Acme",
+            "deadlineDB": _future_day(10),
+            "location": "Dhaka",
+            "Cat_id": 8,
+        }
+        return httpx.Response(
+            200,
+            json={"data": [role], "premiumData": [role], "common": {"totalpages": 8}},
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        url, feed = sources.FEEDS[sources.BDJOBS_IT]
+        cursor = {}
+        rows = list(feed(client, url, cursor=cursor))
+        assert len(rows) == 6 and pages == [1, 2, 3, 4, 5, 6]
+        assert all(r["source"] == sources.BDJOBS_IT for r in rows)
+        list(feed(client, url, cursor=cursor))
+        assert pages[6:] == [1, 6, 7, 8] and cursor["next_page"] == 2
+    for title in [
+        "Frontend Engineer",
+        "SQA",
+        "Junior QA Tester",
+        "ডেভেলপার",
+        "Site Reliability Engineer",
+        "AI Engineer",
+    ]:
+        assert "CSE / IT" in matching.job_categories(title)
+    for title in [
+        "Marketing Executive",
+        "Sales Executive – Software",
+        "HR Manager",
+        "Customer Care Intern",
+        "QA Engineer - Garments",
+    ]:
+        assert "CSE / IT" not in matching.job_categories(
+            title, "Software IT Ltd.", "", sources.BDJOBS_IT
+        )
+
+
+def test_bd_career_pages_deadlines_geo_and_safe_links():
+    sj = _mods().structured_jobs
+    future = _future_day(12)
+
+    def handler(req):
+        if req.url.host == "company.easy.jobs":
+            job = {
+                "slug": "engineer",
+                "title": "CSE Engineer",
+                "expire_at": future,
+                "address": {"city": {"name": "Dhaka"}},
+            }
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "company": {"name": "Team"},
+                        "jobs": [
+                            job,
+                            {**job, "expire_at": _past_day(3)},
+                            {**job, "slug": "https://invalid.org"},
+                            {**job, "address": {"city": {"name": "Berlin"}}},
+                        ],
+                    }
+                },
+            )
+        if req.url.host == "company.hire.trakstar.com":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html"},
+                text="""
+                <a href="/jobs/ab1/"><h3 class="js-job-list-opening-name">Platform Engineer</h3>
+                <div class="js-job-list-opening-loc">Dhaka, Bangladesh</div></a>
+                <a href="//evil.example/jobs/x"><h3 class="js-job-list-opening-name">Wrong</h3></a>""",
+            )
+        assert req.url.host == "api.smartrecruiters.com"
+        old = {
+            "location": {"country": "bd"},
+            "id": "101",
+            "name": "Backend Engineer",
+            "releasedDate": _past_day(250),
+        }
+        return httpx.Response(
+            200,
+            json={"content": [old, {**old, "id": "102", "releasedDate": _past_day(4)}]},
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+
+        def fetch(provider):
+            rows, _ = sj.fetch_ats_jobs(
+                client,
+                provider,
+                "company",
+                source_name="Company",
+                location_filter="Dhaka,Bangladesh",
+                max_age_days=90,
+            )
+            assert len(rows) == 1
+            return rows[0]
+
+        easy = fetch("easyjobs")
+        assert easy["deadline"] == future and easy["org"] == "Team"
+        assert sj.detect_board(easy["url"])["provider"] == "easyjobs"
+        trak = fetch("trakstar")
+        assert trak["info"].startswith("Rolling ATS opening")
+        assert sj.detect_board(trak["url"])["provider"] == "trakstar"
+        assert fetch("smartrecruiters")["url"].endswith("/102")
+        for prov in ("easyjobs", "trakstar"):
+            with pytest.raises(ValueError):
+                sj.validate_ats_token(prov, "host.invalid")
+
+
+def test_tech_board_validity_is_not_a_deadline():
+    from app import companion, worker
+
+    sj = _mods().structured_jobs
+    data = {
+        "@type": "JobPosting",
+        "title": "Senior SecOps Engineer",
+        "url": "https://www.bdtechjobs.com/jobs/1",
+        "validThrough": _future_day(50),
+        "hiringOrganization": {"name": "Example"},
+    }
+    markup = '<script type="application/ld+json">' + json.dumps(data) + "</script>"
+    row, = sj.extract_jsonld_jobs(markup, "https://www.bdtechjobs.com/", "BD Tech Jobs")
+    job = SimpleNamespace(**row)
+    assert "No deadline listed" in worker.job_text(job)
+    assert not companion.auto_nudge_times(job)
 
 
 def test_p0_atomic_claim_restart_fence_and_manual_pause():

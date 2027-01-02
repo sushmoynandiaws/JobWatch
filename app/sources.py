@@ -15,6 +15,7 @@ from bs4 import BeautifulSoup
 
 DH = ZoneInfo("Asia/Dhaka")
 BDJOBS_API = "https://api.bdjobs.com/Jobs/api/JobSearch/GetJobSearch"
+BDJOBS_IT = "BDJobs · CSE & IT"
 UNJOBS_BD = "https://unjobs.org/duty_stations/bangladesh"
 LIVE = "https://www.bdjobslive.com/bdjobs-circular/"
 GOV = "https://bdgovtjob.net/category/government-jobs-circular/"
@@ -512,6 +513,7 @@ def bdjobs_official(
     pages: int = 3,
     cursor: dict | None = None,
     keyword: str = "",
+    category: int | None = None,
     source_name: str = "BDJobs.com Official",
 ):
     """Fetch newest live Bangladesh listings directly from BDJobs.com's public JSON API."""
@@ -519,6 +521,8 @@ def bdjobs_official(
     seen_ids: set[str] = set()
     base = url.split("?")[0] or BDJOBS_API
     kw_qs = f"&keyword={keyword}" if keyword else ""
+    if category is not None:
+        kw_qs += f"&category={category}"
     headers = {
         "Accept": "application/json",
         "Origin": "https://jobs.bdjobs.com",
@@ -634,6 +638,13 @@ _BDJOBS_SECTOR_KEYWORDS = (
 )
 
 
+def bdjobs_it(client, url, *, cursor=None):
+    """Scan Bdjobs' IT & Telecommunication category, including cross-listed IT positions."""
+    yield from bdjobs_official(
+        client, url, category=8, pages=6, cursor=cursor, source_name=BDJOBS_IT
+    )
+
+
 def bdjobs_textile_rmg(client, url, *, pages_per_kw: int = 2):
     """Fetch dedicated Bangladesh Textile, RMG, Merchandising & Apparel vacancies."""
     seen_urls: set[str] = set()
@@ -716,6 +727,7 @@ def unjobs_bd(client, url):
 
 
 FEEDS = {
+    BDJOBS_IT: (BDJOBS_API + "?category=8&isPro=0", bdjobs_it),
     "BDJobs.com Official": (BDJOBS_API + "?pg=1&rpp=50&isPro=0", bdjobs_official),
     "BDJobs · Textile & RMG": (
         BDJOBS_API + "?keyword=textile&isPro=0",

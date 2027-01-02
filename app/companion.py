@@ -38,6 +38,8 @@ log = logging.getLogger("jobwatch.companion")
 
 def auto_nudge_times(job) -> list[tuple[str, int, int]]:
     """Return future Dhaka-time (stage, days_before, epoch) nudges for a job."""
+    if (getattr(job, "info", "") or "").startswith("Rolling ATS opening"):
+        return []
     try:
         d = datetime.fromisoformat(job.deadline).date()
     except (TypeError, ValueError):

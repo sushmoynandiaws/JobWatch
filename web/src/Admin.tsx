@@ -72,6 +72,8 @@ type AtsProvider =
   | "bamboohr"
   | "recruitee"
   | "breezy"
+  | "easyjobs"
+  | "trakstar"
   | "json_feed";
 const ATS_PROVIDERS: AtsProvider[] = [
   "greenhouse",
@@ -83,6 +85,8 @@ const ATS_PROVIDERS: AtsProvider[] = [
   "bamboohr",
   "recruitee",
   "breezy",
+  "easyjobs",
+  "trakstar",
   "json_feed",
 ];
 
@@ -585,6 +589,8 @@ function AddSourceForm({
                 <option value="bamboohr">BambooHR</option>
                 <option value="recruitee">Recruitee</option>
                 <option value="breezy">BreezyHR</option>
+                <option value="easyjobs">Easy.jobs</option>
+                <option value="trakstar">Trakstar Hire</option>
                 <option value="json_feed">
                   Remote JSON Feed (remotive / jobicy)
                 </option>

@@ -12,7 +12,7 @@ from sqlalchemy import case, func, or_, select, update
 
 from . import bandit_poller, dedup, dynamic_sources, net_guard
 from .db import Session, Source, now
-from .sources import LIVE, bdjobs_official, gov_fetch
+from .sources import BDJOBS_IT, LIVE, bdjobs_it, bdjobs_official, gov_fetch
 
 log = logging.getLogger("jobwatch.crawl")
 LEASE_SECONDS = 900
@@ -118,7 +118,7 @@ def _fetch(src, feeds):
                 timeout=20,
                 follow_redirects=True,
             ) as client:
-                if fetch in (bdjobs_official, gov_fetch):
+                if fetch in (bdjobs_official, bdjobs_it, gov_fetch):
                     cursor = dict(cfg.get("_cursor") or {})
                     options = {"pages": 6} if fetch is bdjobs_official else {}
                     rows.extend(fetch(client, url, cursor=cursor, **options))
@@ -194,6 +194,7 @@ def _finish(src, rows, cfg, meta, error):
                 "BITAC · Teletalk",
                 "BD Govt Job",
                 "BDJobs · Textile & RMG",
+                BDJOBS_IT,
             ):
                 minutes = min(5, minutes)
             b["next_due"] = ts + 60 * minutes

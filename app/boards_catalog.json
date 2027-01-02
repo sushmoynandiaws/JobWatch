@@ -1,5 +1,264 @@
 [
   {
+    "name": "BD Tech Jobs",
+    "kind": "html_jsonld",
+    "url": "https://www.bdtechjobs.com/",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {}
+  },
+  {
+    "name": "Flyte Solutions Ltd",
+    "kind": "ats",
+    "url": "https://careers.smartrecruiters.com/FlyteSolutionsLtd",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "smartrecruiters",
+      "board_token": "FlyteSolutionsLtd",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani",
+      "max_age_days": 90
+    }
+  },
+  {
+    "name": "Optimizely",
+    "kind": "ats",
+    "url": "https://careers.smartrecruiters.com/Optimizely",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "smartrecruiters",
+      "board_token": "Optimizely",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani",
+      "max_age_days": 90
+    }
+  },
+  {
+    "name": "Polygon Technology",
+    "kind": "ats",
+    "url": "https://careers.smartrecruiters.com/PolygonTechnology",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "smartrecruiters",
+      "board_token": "PolygonTechnology",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani",
+      "max_age_days": 90
+    }
+  },
+  {
+    "name": "Bondstein Technologies Ltd",
+    "kind": "ats",
+    "url": "https://careers.smartrecruiters.com/BondsteinTechnologiesLtd",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "smartrecruiters",
+      "board_token": "BondsteinTechnologiesLtd",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani",
+      "max_age_days": 90
+    }
+  },
+  {
+    "name": "Jayedcorp",
+    "kind": "ats",
+    "url": "https://careers.smartrecruiters.com/Jayedcorp",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "smartrecruiters",
+      "board_token": "Jayedcorp",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani",
+      "max_age_days": 90
+    }
+  },
+  {
+    "name": "MazeGeek Technologies BD Ltd",
+    "kind": "ats",
+    "url": "https://careers.smartrecruiters.com/MazeGeekTechnologiesBDLtd",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "smartrecruiters",
+      "board_token": "MazeGeekTechnologiesBDLtd",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani",
+      "max_age_days": 90
+    }
+  },
+  {
+    "name": "Volksbyte",
+    "kind": "ats",
+    "url": "https://careers.smartrecruiters.com/Volksbyte",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "smartrecruiters",
+      "board_token": "Volksbyte",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani",
+      "max_age_days": 90
+    }
+  },
+  {
+    "name": "Dutytaker",
+    "kind": "ats",
+    "url": "https://careers.smartrecruiters.com/Dutytaker",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "smartrecruiters",
+      "board_token": "Dutytaker",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani",
+      "max_age_days": 90
+    }
+  },
+  {
+    "name": "Sheba Platform Limited",
+    "kind": "ats",
+    "url": "https://careers.smartrecruiters.com/ShebaPlatformLimited",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "smartrecruiters",
+      "board_token": "ShebaPlatformLimited",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani",
+      "max_age_days": 90
+    }
+  },
+  {
+    "name": "Quantanite",
+    "kind": "ats",
+    "url": "https://careers.smartrecruiters.com/Quantanite",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "smartrecruiters",
+      "board_token": "Quantanite",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani",
+      "max_age_days": 90
+    }
+  },
+  {
+    "name": "Gotipath",
+    "kind": "ats",
+    "url": "https://careers.smartrecruiters.com/Gotipath",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "smartrecruiters",
+      "board_token": "Gotipath",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani",
+      "max_age_days": 90
+    }
+  },
+  {
+    "name": "Brain Station 23",
+    "kind": "ats",
+    "url": "https://brainstation-23.easy.jobs/",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "easyjobs",
+      "board_token": "brainstation-23",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani"
+    }
+  },
+  {
+    "name": "WPDevteam",
+    "kind": "ats",
+    "url": "https://wpdevteam.easy.jobs/",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "easyjobs",
+      "board_token": "wpdevteam",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani"
+    }
+  },
+  {
+    "name": "Zepto Apps",
+    "kind": "ats",
+    "url": "https://zeptoapps.easy.jobs/",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "easyjobs",
+      "board_token": "zeptoapps",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani"
+    }
+  },
+  {
+    "name": "eShikhon",
+    "kind": "ats",
+    "url": "https://eshikhon.easy.jobs/",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "easyjobs",
+      "board_token": "eshikhon",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani"
+    }
+  },
+  {
+    "name": "Therap (BD) Ltd.",
+    "kind": "ats",
+    "url": "https://therap.hire.trakstar.com/",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "trakstar",
+      "board_token": "therap",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani"
+    }
+  },
+  {
+    "name": "Kaz Software",
+    "kind": "ats",
+    "url": "https://kazsoftware.hire.trakstar.com/",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "trakstar",
+      "board_token": "kazsoftware",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani"
+    }
+  },
+  {
+    "name": "International Acumen Limited",
+    "kind": "ats",
+    "url": "https://ialbd.hire.trakstar.com/",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "trakstar",
+      "board_token": "ialbd",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani"
+    }
+  },
+  {
+    "name": "Populate",
+    "kind": "ats",
+    "url": "https://job-boards.greenhouse.io/applytopopulate",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "greenhouse",
+      "board_token": "applytopopulate",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani"
+    }
+  },
+  {
+    "name": "Field Nation",
+    "kind": "ats",
+    "url": "https://jobs.lever.co/fieldnation/",
+    "sector": "private",
+    "interval_min": 60,
+    "config": {
+      "provider": "lever",
+      "board_token": "fieldnation",
+      "location_filter": "Bangladesh,BD,Dhaka,Chattogram,Chittagong,Sylhet,Khulna,Rajshahi,Banani"
+    }
+  },
+  {
     "name": "GitLab Careers",
     "kind": "ats",
     "url": "https://boards.greenhouse.io/gitlab",

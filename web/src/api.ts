@@ -611,7 +611,7 @@ export async function fetchState(force = false): Promise<State | null> {
   const response = await fetch("/api/state", {
     method: "GET",
     headers,
-    signal: AbortSignal.timeout(25000),
+    signal: AbortSignal.timeout(35000),
   });
   if (response.status === 304) {
     return null;

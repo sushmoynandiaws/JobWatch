@@ -4,7 +4,7 @@ import threading
 from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import delete, or_, select, text
-from sqlalchemy.orm import defer, lazyload, load_only, selectinload
+from sqlalchemy.orm import defer, joinedload, lazyload, load_only
 
 from . import enrichment
 from .db import (
@@ -237,7 +237,7 @@ def open_jobs(db, user_id=None, *, compact=False):
             defer(Job.raw_excerpt),
             defer(Job.org_key),
             defer(Job.url_key),
-            selectinload(Job.analysis).load_only(Analysis.pdf, Analysis.topics),
+            joinedload(Job.analysis).load_only(Analysis.pdf, Analysis.topics),
         )
     return list(db.scalars(query))
 
@@ -273,7 +273,7 @@ def _matching_jobs(db, owner=None):
                     Job.closes,
                     Job.source,
                 ),
-                selectinload(Job.analysis).load_only(Analysis.pdf, Analysis.topics),
+                joinedload(Job.analysis).load_only(Analysis.pdf, Analysis.topics),
             )
             .order_by(Job.first_seen.desc(), Job.id)
         )

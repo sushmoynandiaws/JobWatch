@@ -158,31 +158,65 @@ def degree_match(text, term):
     return any(contains(text, v) for v in aliases_for(term))
 
 
-def subject_match(text, subject):
-    if subject in GROUPS:
-        if subject == "Human resources":
-            text = re.sub(r"\b(?:business|public) administration\b", "", text)
-        elif subject == "Science":
-            text = re.sub(r"\b(?:bachelor|master) of science\b", "", text)
-        elif subject == "Social sciences":
-            text = re.sub(
-                r"\b(?:business|software|sales|product) development\b", "", text
+def _compile_group_patterns():
+    compiled = {}
+    for group, raw in GROUPS.items():
+        ascii_terms: list[str] = []
+        non_ascii_terms: list[str] = []
+        for piece in raw.split("|"):
+            norm = normalize(piece)
+            if not norm:
+                continue
+            if norm.isascii():
+                ascii_terms.append(norm)
+            else:
+                non_ascii_terms.append(norm)
+        ascii_rx = (
+            re.compile(
+                r"(?<![a-z0-9])(?:"
+                + "|".join(re.escape(t) for t in sorted(ascii_terms, key=len, reverse=True))
+                + r")(?![a-z0-9])"
             )
-        return any(contains(text, w) for w in GROUPS[subject].split("|"))
+            if ascii_terms
+            else None
+        )
+        compiled[group] = (ascii_rx, tuple(non_ascii_terms))
+    return compiled
+
+
+_GROUP_PATTERNS = _compile_group_patterns()
+_HR_STRIP_RE = re.compile(r"\b(?:business|public) administration\b")
+_SCI_STRIP_RE = re.compile(r"\b(?:bachelor|master) of science\b")
+_SOC_STRIP_RE = re.compile(r"\b(?:business|software|sales|product) development\b")
+_IT_WORD_RE = re.compile(r"\b(?:it|It)\b")
+
+
+def subject_match(text, subject):
+    if subject in _GROUP_PATTERNS:
+        if subject == "Human resources":
+            text = _HR_STRIP_RE.sub("", text)
+        elif subject == "Science":
+            text = _SCI_STRIP_RE.sub("", text)
+        elif subject == "Social sciences":
+            text = _SOC_STRIP_RE.sub("", text)
+        ascii_rx, non_ascii = _GROUP_PATTERNS[subject]
+        if ascii_rx is not None and ascii_rx.search(text):
+            return True
+        return any(w in text for w in non_ascii)
     aliases = aliases_for(subject)
     return any(contains(text, v) for v in (*aliases, *OCCUPATIONS.get(aliases[0], ())))
 
 
-@lru_cache(maxsize=4096)
+@lru_cache(maxsize=16384)
 def job_categories(
     title: str, org: str = "", info: str = "", source: str = ""
 ) -> tuple[str, ...]:
     """Return up to 3 curated GROUPS categories matching a job listing (cached)."""
-    blob = normalize(re.sub(r"\b(?:it|It)\b", "", f"{title} {org} {info}"))
+    blob = normalize(_IT_WORD_RE.sub("", f"{title} {org} {info}"))
     hits: list[str] = []
     if source == "BDJobs · Textile & RMG":
         hits.append("Textile / RMG")
-    for group in GROUPS:
+    for group in _GROUP_PATTERNS:
         if group in hits:
             continue
         if subject_match(blob, group):

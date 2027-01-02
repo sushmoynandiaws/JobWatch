@@ -1205,25 +1205,41 @@ def inbox(db, u):
     ]
 
 
-def _state_etag(db, u, cur_today: str, cur_ts: int) -> str:
-    """Compute a fast weak ETag using lightweight SQL aggregates before serializing all jobs."""
-    scope_cond = (
-        or_(Job.scope == "public", Job.owner_id == u.id)
-        if u
-        else Job.scope == "public"
+def _state_etag(db, u, cur_today: str, cur_ts: int) -> tuple[str, tuple]:
+    """Compute a fast weak ETag + public jobs watermark using lightweight SQL aggregates."""
+    pub_job_agg = tuple(
+        db.execute(
+            select(
+                func.count(Job.id),
+                func.max(Job.first_seen),
+                func.max(Job.last_seen),
+            ).where(
+                Job.scope == "public",
+                Job.liveness != "dead",
+                Job.deadline >= cur_today,
+                or_(Job.closes.is_(None), Job.closes > cur_ts),
+            )
+        ).one()
     )
-    job_agg = db.execute(
-        select(
-            func.count(Job.id),
-            func.max(Job.first_seen),
-            func.max(Job.last_seen),
-        ).where(
-            scope_cond,
-            Job.liveness != "dead",
-            Job.deadline >= cur_today,
-            or_(Job.closes.is_(None), Job.closes > cur_ts),
+    priv_job_agg = (
+        tuple(
+            db.execute(
+                select(
+                    func.count(Job.id),
+                    func.max(Job.first_seen),
+                    func.max(Job.last_seen),
+                ).where(
+                    Job.scope == "personal",
+                    Job.owner_id == u.id,
+                    Job.liveness != "dead",
+                    Job.deadline >= cur_today,
+                    or_(Job.closes.is_(None), Job.closes > cur_ts),
+                )
+            ).one()
         )
-    ).one()
+        if u
+        else ()
+    )
     src_agg = db.execute(
         select(
             func.count(Source.name),
@@ -1231,9 +1247,12 @@ def _state_etag(db, u, cur_today: str, cur_ts: int) -> str:
             func.max(Source.success),
         )
     ).one()
-    ana_agg = db.execute(
-        select(func.count(Analysis.job_id), func.max(Analysis.checked))
-    ).one()
+    ana_agg = tuple(
+        db.execute(
+            select(func.count(Analysis.job_id), func.max(Analysis.checked))
+        ).one()
+    )
+    pub_key = (cur_today, pub_job_agg, ana_agg)
     vec_cnt = int(db.scalar(select(func.count(JobVector.job_id))) or 0)
     audit_max = int(db.scalar(select(func.max(Audit.id))) or 0)
     msg_cfg = messaging.configured()
@@ -1241,9 +1260,10 @@ def _state_etag(db, u, cur_today: str, cur_ts: int) -> str:
     parts: list = [
         cur_today,
         worker.sync_lock.locked(),
-        tuple(job_agg),
+        pub_job_agg,
+        priv_job_agg,
         tuple(src_agg),
-        tuple(ana_agg),
+        ana_agg,
         vec_cnt,
         audit_max,
         tuple(sorted(msg_cfg.items())),
@@ -1344,12 +1364,35 @@ def _state_etag(db, u, cur_today: str, cur_ts: int) -> str:
     digest = hashlib.sha256(
         json.dumps(parts, default=str, ensure_ascii=False).encode("utf-8")
     ).hexdigest()[:20]
-    return f'W/"{digest}"'
+    return f'W/"{digest}"', pub_key
 
 
-# A single public response, invalidated by the same ETag as browser polling.
-# Account-specific responses never enter this cache.
+# Shared caches for PostgreSQL: _guest_state serves identical public JSON, while
+# _public_jobs_cache keeps detached public Job snapshots across Source.checked ticks
+# and authenticated requests so 4,000+ rows are never re-downloaded when unchanged.
 _guest_state: tuple[str, int, bytes] | None = None
+_public_jobs_cache: tuple[tuple, list[Job]] | None = None
+_public_jobs_lock = threading.Lock()
+
+
+def _cached_public_jobs(db, pub_key: tuple) -> list[Job]:
+    global _public_jobs_cache
+    if db.get_bind().dialect.name != "postgresql":
+        return worker.open_jobs(db, None, compact=True)
+    snap = _public_jobs_cache
+    if snap is not None and snap[0] == pub_key:
+        return snap[1]
+    with _public_jobs_lock:
+        snap = _public_jobs_cache
+        if snap is not None and snap[0] == pub_key:
+            return snap[1]
+        rows = worker.open_jobs(db, None, compact=True)
+        for j in rows:
+            if j.analysis is not None:
+                db.expunge(j.analysis)
+            db.expunge(j)
+        _public_jobs_cache = (pub_key, rows)
+        return rows
 
 
 @app.get("/api/state")
@@ -1357,7 +1400,7 @@ def state(req: Request, u=OPTIONAL, db=DB):
     global _guest_state
     cur_today = today()
     cur_ts = now()
-    etag = _state_etag(db, u, cur_today, cur_ts)
+    etag, pub_key = _state_etag(db, u, cur_today, cur_ts)
     if (req.headers.get("if-none-match") or "").strip() == etag:
         return Response(status_code=304, headers={"ETag": etag})
 
@@ -1366,7 +1409,27 @@ def state(req: Request, u=OPTIONAL, db=DB):
     if share and cached and cached[0] == etag and cur_ts < cached[1]:
         return Response(cached[2], media_type="application/json", headers={"ETag": etag})
 
-    jobs = worker.open_jobs(db, u.id if u else None, compact=True)
+    pub_jobs = _cached_public_jobs(db, pub_key)
+    if u:
+        priv_jobs = list(
+            db.scalars(
+                select(Job)
+                .where(
+                    Job.scope == "personal",
+                    Job.owner_id == u.id,
+                    Job.liveness != "dead",
+                    Job.deadline >= cur_today,
+                    or_(Job.closes.is_(None), Job.closes > cur_ts),
+                )
+                .order_by(Job.first_seen.desc(), Job.id)
+            )
+        )
+        jobs = sorted(
+            [*priv_jobs, *pub_jobs],
+            key=lambda j: (-(j.first_seen or 0), j.id),
+        )
+    else:
+        jobs = pub_jobs
     open_ids = {j.id for j in jobs}
     extra_saved_jobs: list[Job] = []
     search_ok, search_prov = search_providers.configured()

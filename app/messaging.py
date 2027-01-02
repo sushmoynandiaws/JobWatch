@@ -9,6 +9,7 @@ import ssl
 import subprocess
 from datetime import datetime, time, timedelta
 from email.message import EmailMessage
+from email.utils import parseaddr
 from urllib.parse import urlsplit
 
 import httpx
@@ -51,9 +52,19 @@ def secret(db, user, kind, lifetime=900):
     return raw
 
 
+def email_transport():
+    if not os.getenv("SMTP_FROM"):
+        return None
+    if os.getenv("RESEND_API_KEY"):
+        return "resend"
+    if os.getenv("BREVO_API_KEY"):
+        return "brevo"
+    return "smtp" if os.getenv("SMTP_HOST") else None
+
+
 def configured():
     return {
-        "email": bool(os.getenv("SMTP_HOST") and os.getenv("SMTP_FROM")),
+        "email": bool(email_transport()),
         "telegram": bool(
             os.getenv("TELEGRAM_BOT_TOKEN") and os.getenv("TELEGRAM_BOT_NAME")
         ),
@@ -69,6 +80,28 @@ def mail(address, title, body):
     msg = EmailMessage()
     msg["From"], msg["To"], msg["Subject"] = os.environ["SMTP_FROM"], address, title
     msg.set_content(body)
+    transport = email_transport()
+    if transport in ("resend", "brevo"):
+        if transport == "resend":
+            endpoint = "https://api.resend.com/emails"
+            headers = {"Authorization": "Bearer " + os.environ["RESEND_API_KEY"]}
+            data = {"from": str(msg["From"]), "to": [address], "subject": title, "text": body}
+            receipt = "id"
+        else:
+            endpoint = "https://api.brevo.com/v3/smtp/email"
+            headers = {"api-key": os.environ["BREVO_API_KEY"]}
+            sender_name, sender_email = parseaddr(str(msg["From"]))
+            data = {
+                "sender": {"name": sender_name or "JobWatch BD", "email": sender_email},
+                "to": [{"email": address}], "subject": title, "textContent": body,
+            }
+            receipt = "messageId"
+        response = httpx.post(endpoint, headers=headers, json=data, timeout=12, follow_redirects=False)
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict) or not payload.get(receipt):
+            raise RuntimeError("Email provider did not acknowledge the message")
+        return
     host, mode = os.environ["SMTP_HOST"], os.getenv("SMTP_SECURITY", "starttls")
     port = int(os.getenv("SMTP_PORT", "587"))
     ctx = ssl.create_default_context()
@@ -519,8 +552,11 @@ def notify(db, user, key, kind, title, body, job=None, external=True):
     live_bus.defer_notice(db, user.id, n)
     if external:
         plan = db.get(Plan, effective(user))
+        # Remote crawlers share the outbox with the app. Credentials stay on the
+        # delivery host. Never consume a user's match without queuing its alert.
+        queue_only = os.getenv("CRAWLER_QUEUE_ONLY") == "1"
         for channel, ready in configured().items():
-            if ready and allowed(user, plan, channel):
+            if (ready or queue_only) and allowed(user, plan, channel):
                 db.add(Delivery(notice_id=n.id, channel=channel))
 
 
@@ -540,7 +576,9 @@ class _SafePushSession(requests.Session):
 
 
 def deliver(limit=25):
-    # One dispatcher per deployment. Failed attempts stay visible and retry after restart.
+    if os.getenv("CRAWLER_QUEUE_ONLY") == "1":
+        return
+    # Claim the next delivery before network I/O, including during rolling deploys.
     for _ in range(limit):
         with Session.begin() as db:
             row = db.scalar(
@@ -548,6 +586,7 @@ def deliver(limit=25):
                 .where(Delivery.status == "pending", Delivery.next_try <= now())
                 .order_by(Delivery.id)
                 .limit(1)
+                .with_for_update(skip_locked=True)
             )
             if not row:
                 return

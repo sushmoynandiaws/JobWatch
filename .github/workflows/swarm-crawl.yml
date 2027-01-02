@@ -2,8 +2,8 @@ name: Swarm Job Crawler
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
-    - cron: "0 2 * * *"
+    - cron: "7,22,37,52 * * * *"
+    - cron: "14 2 * * *"
   workflow_dispatch:
     inputs:
       group:
@@ -33,7 +33,7 @@ jobs:
   crawl:
     name: Run-Once Swarm Crawl
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 25
     steps:
       - name: Check DATABASE_URL secret
         id: guard
@@ -69,6 +69,8 @@ jobs:
         if: steps.guard.outputs.configured == 'true'
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CRAWLER_QUEUE_ONLY: "1"
+          JOB_SEMANTIC: "0"
           JOB_AI_PROVIDER: ${{ secrets.JOB_AI_PROVIDER }}
           JOB_AI_URL: ${{ secrets.JOB_AI_URL }}
           JOB_AI_KEY: ${{ secrets.JOB_AI_KEY }}
@@ -85,9 +87,15 @@ jobs:
           fi
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_GROUP" ]; then
             GROUP="$INPUT_GROUP"
-          elif [ "$EVENT_SCHEDULE" = "0 2 * * *" ]; then
+          elif [ "$EVENT_SCHEDULE" = "14 2 * * *" ]; then
             GROUP="teletalk,liveness"
           else
             GROUP="bd,ats,remote"
           fi
-          uv run --no-sync python -m app.crawler_cli --group "$GROUP" --max-boards 40 --workers 6
+          uv run --no-sync python -m app.crawler_cli --group "$GROUP" --max-boards 32 --workers 6
+
+      - name: Check the delivery worker after the crawl
+        if: always() && steps.guard.outputs.configured == 'true'
+        run: |
+          curl -fsS --retry 2 --max-time 100 https://jobwatch-bd.onrender.com/health |
+            jq -e '.ok and .workers'

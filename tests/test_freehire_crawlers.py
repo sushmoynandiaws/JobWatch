@@ -1232,3 +1232,209 @@ def test_bdjobs_official_and_unjobs_bd_adapters():
         "Software Engineer (Python)", "Dhaka Fintech", "B.Sc in CSE", "BDJobs · Sectors"
     )
     assert "CSE / IT" in cats
+
+
+def test_p0_atomic_claim_restart_fence_and_manual_pause():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app import crawl
+
+    m = _mods()
+    feeds = {"Board": ("https://example.org/jobs", lambda *_: [])}
+    crawl.register_builtins(feeds)
+    with ThreadPoolExecutor(4) as pool:
+        claims = list(filter(None, pool.map(lambda _: crawl._claim("Board", False), range(4))))
+    assert len(claims) == 1
+    old = claims[0]
+    with m.db.Session.begin() as tx:
+        tx.get(m.db.Source, "Board").lease_until = m.db.now() - 1
+    replacement = crawl._claim("Board", False)
+    assert replacement.lease_token != old.lease_token
+    assert crawl._finish(old, [], {}, {}, None) is None
+    assert crawl._finish(replacement, [], {}, {}, None)["error"] is None
+    assert not crawl.run(feeds=feeds)
+    with m.db.Session.begin() as tx:
+        tx.get(m.db.Source, "Board").enabled = False
+    assert not crawl.run(feeds=feeds, force=True)
+
+
+def test_p0_incomplete_scan_preserves_checkpoint_and_retries():
+    from app import crawl, sources
+
+    m = _mods()
+    url = "https://example.org/posts"
+    row = sources.record("Board", "private", url, "Chemist", "Lab", _future_day())
+    def partial(*args):
+        yield row
+        raise httpx.ReadTimeout("lost page two")
+    feeds = {"Board": (url, partial)}
+    crawl.register_builtins(feeds)
+    with m.db.Session.begin() as tx:
+        s = tx.get(m.db.Source, "Board")
+        s.config = {"_cursor": {"next_page": 8}, "_bandit": {"etag": "old"}}
+    first = crawl.run(feeds=feeds)[0]
+    assert first["new_ids"] == [row["id"]] and first["error"] == "ReadTimeout"
+    assert not crawl.run(feeds=feeds)
+    with m.db.Session.begin() as tx:
+        s = tx.get(m.db.Source, "Board")
+        b = s.config["_bandit"]
+        assert b["next_due"] - s.checked == 60
+        assert not s.success and not b["etag"] and s.config["_cursor"]["next_page"] == 8
+        s.config = dict(s.config, _bandit=dict(b, next_due=0, _fail_streak=9))
+    assert crawl.run(feeds=feeds)[0]["retired"]
+    with m.db.Session.begin() as tx:
+        s = tx.get(m.db.Source, "Board")
+        assert not s.enabled and s.resume_at
+        s.resume_at = m.db.now() - 1
+        s.config = dict(s.config, _bandit=dict(s.config["_bandit"], next_due=0))
+    result = crawl.run(feeds={"Board": (url, lambda *_: [row])})[0]
+    assert not result["new_ids"] and not result["error"]
+    with m.db.Session() as tx:
+        s = tx.get(m.db.Source, "Board")
+        assert s.enabled and s.success and not s.config["_bandit"]["_fail_streak"]
+
+
+def test_p0_circular_preserves_roles_and_distinct_ats_requisitions():
+    from sqlalchemy import select
+
+    from app import crawl, sources
+
+    m = _mods()
+    url = "https://agency.gov.bd/circular.pdf"
+    day = _future_day()
+    rows = [
+        sources.record("Agency", "govt", url, t, "DU", day)
+        for t in ("Lecturer History", "Lecturer Physics", "Lecturer Pharmacy")
+    ]
+    rows += [
+        sources.record("Agency", "govt", f"https://agency.gov.bd/apply?jobId={id_}", "Officer", "DU", day)
+        for id_ in (1, 2)
+    ]
+    other = sources.record("Portal", "govt", "https://portal.example/42",
+                           "Lecturer History", "Dhaka University", day)
+    feeds = {"Agency": (url, lambda *_: rows), "Portal": (other["url"], lambda *_: [other])}
+    results = crawl.run(feeds=feeds)
+    assert len(crawl.new_ids(results)) == 5
+    assert not any(r["error"] for r in results)
+    assert not crawl.new_ids(crawl.run(feeds=feeds, force=True))
+    with m.db.Session() as tx:
+        all_jobs = list(tx.scalars(select(m.db.Job)))
+        assert len(all_jobs) == 5
+        assert next(j for j in all_jobs if j.title == "Lecturer History").also_seen_on
+
+
+def test_p0_bdjobs_head_and_overlapping_sweep():
+    from app import sources
+
+    pages = []
+    def handler(req):
+        pg = int(req.url.params["pg"])
+        pages.append(pg)
+        return httpx.Response(200, json={
+            "common": {"totalpages": 8},
+            "data": [{"Jobid": str(pg), "companyName": "Hospital", "jobTitle": "Nurse",
+                      "deadlineDB": _future_day() + "T00:00:00Z"}],
+        })
+
+    cursor = {}
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        for expected in (4, 6, 2):
+            jobs = list(sources.bdjobs_official(client, sources.BDJOBS_API, pages=4, cursor=cursor))
+            assert len(jobs) == 4 and cursor["next_page"] == expected
+    assert pages == [1, 2, 3, 4, 1, 4, 5, 6, 1, 6, 7, 8]
+
+
+def test_p0_all_group_includes_every_builtin_and_recovers_alerts(monkeypatch):
+    from app import sources
+
+    m = _mods()
+    row = sources.record("Arts", "private", "https://example.org/18",
+                         "Sculptor", "Studio", _future_day())
+    monkeypatch.setattr(m.worker, "FEEDS", {"Arts": (row["url"], lambda *_: [row])})
+    monkeypatch.setattr(m.teletalk_harvester, "harvest_teletalk", lambda **kwargs: {})
+    from app import liveness
+    monkeypatch.setattr(liveness, "check_open_jobs", lambda **kwargs: {})
+    calls = []
+    monkeypatch.setattr(m.worker, "match_all", lambda: calls.append(1))
+    assert m.crawler_cli.run_crawl(group="all", sync_catalog=False)["jobs_ingested"] == 1
+    assert m.crawler_cli.run_crawl(group="bd", sync_catalog=False)["boards_checked"] == 0
+    assert len(calls) == 2
+
+
+def test_p0_bilingual_government_post_prefers_official_url():
+    from app import sources
+
+    m = _mods()
+    day = _future_day()
+    bulletin = sources.record(
+        "BD Govt Job", "govt", "https://bdgovtjob.net/bitac-job-circular/",
+        "এসিস্ট্যান্ট প্রোগ্রামার", "বাংলাদেশ শিল্প কারিগরি সহায়তা কেন্দ্র", day, grade=9,
+    )
+    official = sources.record(
+        "BITAC · Teletalk", "govt", "https://bitac.teletalk.com.bd/notice/",
+        "Assistant Programmer", "BITAC", day, grade=9,
+    )
+    with m.db.Session.begin() as tx:
+        ids, merged = m.dedup.upsert_batch(tx, [bulletin, official])
+        assert len(ids) == merged == 1
+        tx.flush()
+        job = tx.get(m.db.Job, ids[0])
+        assert job.url == official["url"]
+        assert job.also_seen_on[0]["url"] == bulletin["url"]
+
+
+def test_p0_independent_hosts_persist_before_slow_board_finishes():
+    import threading
+
+    from app import crawl, sources
+
+    m = _mods()
+    barrier = threading.Barrier(2, timeout=5)
+    row = sources.record("Fast", "private", "https://one.example/1", "Farmer", "Orchard", _future_day())
+    def fast(*_):
+        barrier.wait()
+        return [row]
+
+    def slow(*_):
+        barrier.wait()
+        for _ in range(100):
+            with m.db.Session() as tx:
+                if tx.get(m.db.Job, row["id"]):
+                    return []
+            threading.Event().wait(0.03)
+        raise RuntimeError("Faster source waited for the slow host")
+
+    result = crawl.run(feeds={"Fast": (row["url"], fast), "Slow": ("https://two.example/jobs", slow)})
+    assert len(result) == 2 and not any(r["error"] for r in result)
+
+
+def test_p0_next_poll_finds_new_non_it_role_without_duplicate_notice(monkeypatch):
+    from sqlalchemy import select
+
+    from app import crawl, sources
+
+    m = _mods()
+    clock = [m.db.now()]
+    monkeypatch.setattr(crawl, "now", lambda: clock[0])
+    url = "https://example.org/careers"
+    jobs = [sources.record("Campus", "private", url + "/1", "Lecturer in History",
+                           "College", _future_day())]
+    feeds = {"Campus": (url, lambda *_: jobs)}
+    with m.db.Session.begin() as tx:
+        tx.add(m.db.User(
+            name="Test", email="education@example.invalid", password="disabled",
+            profile={"sector": "all", "subjects": ["Education"], "grade": 0,
+                         "location": "", "keywords": [], "alerts": True},
+        ))
+    assert len(crawl.new_ids(crawl.run(feeds=feeds))) == 1
+    m.worker.match_all()
+    jobs.append(sources.record("Campus", "private", url + "/2", "Lecturer in Music",
+                               "College", _future_day()))
+    assert not crawl.run(feeds=feeds)
+    clock[0] += 86400
+    assert crawl.new_ids(crawl.run(feeds=feeds)) == [jobs[-1]["id"]]
+    m.worker.match_all()
+    m.worker.match_all()
+    with m.db.Session() as tx:
+        alerts = list(tx.scalars(select(m.db.Notice.job_id).where(m.db.Notice.kind == "match")))
+        assert sorted(alerts) == sorted(j["id"] for j in jobs)

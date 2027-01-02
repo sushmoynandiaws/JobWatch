@@ -97,8 +97,11 @@ Use **Google Gemini Flash** (OpenAI-compatible endpoint, free tier in Google AI 
 1. Message `@BotFather` on Telegram -> `/newbot` -> copy the token and bot username (without `@`).
 2. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_BOT_NAME` in Render Environment.
 
-### Free SMTP Email Alerts
-- Use **Brevo** (300 free emails/day) or Gmail App Password (`SMTP_HOST`, `SMTP_PORT=587`, `SMTP_SECURITY=starttls`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`).
+### Email alerts
+- Render Free blocks outbound SMTP on ports 25, 465 and 587. Set `SMTP_FROM` to a verified sender and either `RESEND_API_KEY` or `BREVO_API_KEY` in the Render service environment for HTTPS delivery. Other hosts can use authenticated SMTP.
+- Enable email in JobWatch and verify the recipient using the emailed code. An unverified recipient cannot receive job alerts.
+- Keep `CRAWLER_QUEUE_ONLY=1` on GitHub Actions only. The scheduled workflow queues eligible notifications in the shared database. The Render process sends them. Keep provider keys on Render and leave `WORKERS=1` there.
+- A healthy deployment reports its Git revision and channel readiness at `/health`. A provider acknowledgement means the provider accepted a message. It does not prove inbox arrival.
 
 ---
 

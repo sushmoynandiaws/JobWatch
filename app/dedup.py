@@ -1,10 +1,11 @@
 """Canonical cross-source deduplication and trust-tier URL promotion for public jobs."""
 
 import re
+from collections import defaultdict
 from datetime import date
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, text
 
 from . import facets, scam_guard
 from .db import Job, now
@@ -26,6 +27,8 @@ _ORG_ALIASES = {
     "বাংলাদেশ ব্যাংক": "bangladesh bank",
     "bitac": "bitac",
     "বিটাক": "bitac",
+    normalize("বাংলাদেশ শিল্প কারিগরি সহায়তা কেন্দ্র"): "bitac",
+    "bangladesh industrial technical assistance center": "bitac",
     "brac": "brac",
     "ব্র্যাক": "brac",
     "icddrb": "icddr,b",
@@ -121,6 +124,8 @@ def canonical_url(url: str) -> str:
 
 def title_tokens(title: str) -> set[str]:
     norm = normalize(title or "")
+    for phrase in ("এসিস্ট্যান্ট প্রোগ্রামার", "সহকারী প্রোগ্রামার", "অ্যাসিস্ট্যান্ট প্রোগ্রামার"):
+        norm = norm.replace(phrase, "assistant programmer")
     tokens = re.findall(r"[a-z0-9\u0980-\u09ff]+", norm)
     filtered = {t for t in tokens if len(t) >= 2 and t not in _TITLE_STOPWORDS}
     return filtered or set(tokens)
@@ -159,7 +164,58 @@ def _host_of(url: str) -> str:
     return (urlsplit((url or "").strip()).hostname or "").lower().rstrip(".")
 
 
-def upsert_canonical_job(db, row: dict) -> tuple[Job | None, bool, bool]:
+def _lock_catalog(db):
+    # Serialize only the read/merge/write transaction across PostgreSQL workers.
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(74820193)"))
+
+
+def _index_job(job):
+    job.org_key = canonical_org(job.org or "")
+    job.url_key = canonical_url(job.url or "")
+
+
+def upsert_batch(db, rows):
+    """Read candidates once per board, including legacy jobs without normalized keys."""
+    if not rows:
+        return [], 0
+    _lock_catalog(db)
+    ids = {r["id"] for r in rows}
+    orgs = {canonical_org(r.get("org", "")) for r in rows}
+    urls = {canonical_url(r.get("url", "")) for r in rows}
+    by_id, by_org, by_url = {}, defaultdict(dict), defaultdict(dict)
+
+    def add(job):
+        _index_job(job)
+        by_id[job.id] = job
+        by_org[job.org_key][job.id] = job
+        by_url[job.url_key][job.id] = job
+
+    for job in db.scalars(select(Job).where(
+        Job.scope == "public",
+        or_(Job.id.in_(ids), (Job.deadline >= today()) & or_(
+            Job.org_key.is_(None), Job.org_key.in_(orgs), Job.url_key.in_(urls)
+        )),
+    )):
+        add(job)
+    fresh, merged = [], 0
+    for row in rows:
+        org = canonical_org(row.get("org", ""))
+        url = canonical_url(row.get("url", ""))
+        candidates = {**by_url[url], **by_org[org]}
+        job, created, _ = upsert_canonical_job(
+            db, row, batch=(by_id.get(row["id"]), candidates.values())
+        )
+        if job is not None:
+            add(job)
+            if created:
+                fresh.append(job.id)
+            elif job.id != row["id"] or job.source != row["source"]:
+                merged += 1
+    return fresh, merged
+
+
+def upsert_canonical_job(db, row: dict, *, batch=None) -> tuple[Job | None, bool, bool]:
     """Insert or cross-source merge a job. Returns (job, is_new, was_merged).
 
     Never merges across scope='personal' jobs or leaks personal captures into public catalog.
@@ -214,7 +270,11 @@ def upsert_canonical_job(db, row: dict) -> tuple[Job | None, bool, bool]:
 
     # 1. Exact ID lookup (public only)
     match: Job | None = None
-    by_id = db.get(Job, row["id"])
+    if batch is None:
+        _lock_catalog(db)
+        by_id = db.get(Job, row["id"])
+    else:
+        by_id, candidates = batch
     if by_id and by_id.scope == "public":
         match = by_id
 
@@ -225,7 +285,7 @@ def upsert_canonical_job(db, row: dict) -> tuple[Job | None, bool, bool]:
         in_tokens = title_tokens(row.get("title", ""))
         in_host = _host_of(incoming_url)
 
-        open_public = list(
+        open_public = candidates if batch is not None else list(
             db.scalars(
                 select(Job).where(
                     Job.scope == "public",
@@ -234,15 +294,25 @@ def upsert_canonical_job(db, row: dict) -> tuple[Job | None, bool, bool]:
             )
         )
         for cand in open_public:
+            if cand.deadline < cur_today:
+                continue
+            if cand.grade and row.get("grade") and cand.grade != row["grade"]:
+                continue
             cand_curl = canonical_url(cand.url or "")
             if in_curl and cand_curl and in_curl == cand_curl:
-                match = cand
-                break
+                # One circular / PDF often advertises dozens of separate roles.
+                if in_org == canonical_org(cand.org) and normalize(row["title"]) == normalize(cand.title):
+                    match = cand
+                    break
+                continue
             if not in_org or not in_tokens:
                 continue
             # Keep distinct detail pages on the same official/portal host separate
             cand_host = _host_of(cand.url or "")
             if in_host and cand_host and in_host == cand_host and in_curl != cand_curl:
+                continue
+            loc1, loc2 = normalize(cand.location or ""), normalize(row.get("location") or "")
+            if loc1 and loc2 and loc1 != loc2 and "bangladesh" not in (loc1, loc2):
                 continue
             if (
                 canonical_org(cand.org or "") == in_org
@@ -270,6 +340,8 @@ def upsert_canonical_job(db, row: dict) -> tuple[Job | None, bool, bool]:
             seen_list = _append_seen(seen_list, match.source or "", match.url or "")
             match.url = incoming_url
             match.source = incoming_source or match.source
+            match.title = row.get("title") or match.title
+            match.org = row.get("org") or match.org
             match.trust_tier = incoming_tier
             match.trust = row.get("trust") or "verified"
             if incoming_origin:
@@ -278,7 +350,7 @@ def upsert_canonical_job(db, row: dict) -> tuple[Job | None, bool, bool]:
                 match.deadline = row["deadline"]
             if row.get("closes") is not None:
                 match.closes = row["closes"]
-        elif same_primary:
+        elif same_primary and in_rank >= ex_rank:
             # Same-source / same-URL refresh updates revised deadlines and fresh metadata
             if row.get("deadline"):
                 match.deadline = row["deadline"]
@@ -292,6 +364,12 @@ def upsert_canonical_job(db, row: dict) -> tuple[Job | None, bool, bool]:
                 match.info = row["info"]
             if row.get("location"):
                 match.location = row["location"]
+            if by_id and incoming_url and incoming_source == match.source:
+                match.url = incoming_url
+            if row.get("sector") == "govt":
+                match.sector = "govt"
+            if incoming_source and incoming_source != match.source:
+                seen_list = _append_seen(seen_list, incoming_source, incoming_url)
         else:
             # Record alternate discovery source in also_seen_on if distinct
             if (
@@ -326,7 +404,9 @@ def upsert_canonical_job(db, row: dict) -> tuple[Job | None, bool, bool]:
         ):
             match.repost_count = int(match.repost_count or 0) + 1
         match.last_seen = cur_ts
-        db.flush()
+        _index_job(match)
+        if batch is None:
+            db.flush()
         if old_deadline != (match.deadline, match.closes):
             worker.deadline_changed(db, match, old_deadline)
         return match, False, True
@@ -344,7 +424,9 @@ def upsert_canonical_job(db, row: dict) -> tuple[Job | None, bool, bool]:
         if not clean.get(fk):
             clean[fk] = extracted_facets.get(fk, "")
     job = Job(**clean)
+    _index_job(job)
     db.add(job)
-    db.flush()
+    if batch is None:
+        db.flush()
     live_bus.defer_job(db, job)
     return job, True, False

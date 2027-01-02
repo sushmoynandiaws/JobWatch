@@ -34,7 +34,7 @@ def index_topics():
     with Session() as db:
         pending = []
         for j in db.scalars(select(Job).where(Job.deadline >= today())):
-            fingerprint = hashlib.sha256(("e5-v2:" + j.title).encode()).hexdigest()
+            fingerprint = hashlib.sha256(("e5-v3:" + j.title).encode()).hexdigest()
             if not j.analysis or j.analysis.fingerprint != fingerprint:
                 pending.append((j.id, j.title, fingerprint))
     if not pending:

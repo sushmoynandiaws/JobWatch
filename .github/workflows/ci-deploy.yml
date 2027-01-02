@@ -74,12 +74,12 @@ jobs:
 
       - name: Verify live /health endpoint
         run: |
-          for i in 1 2 3 4 5; do
-            if curl -fsS --max-time 30 https://jobwatch-bd.onrender.com/health | grep -q '"ok":true'; then
-              echo "Live service healthy!"
+          for i in {1..40}; do
+            if curl -fsS --max-time 30 https://jobwatch-bd.onrender.com/health | jq -e --arg rev "${GITHUB_SHA:0:12}" '.ok and .workers and .revision == $rev'; then
+              echo "Verified live revision ${GITHUB_SHA:0:12} with workers enabled."
               exit 0
             fi
-            echo "Waiting for live service ($i/5)..."
+            echo "Waiting for new live revision ($i/40)..."
             sleep 15
           done
           echo "Health check failed after retries"

@@ -130,6 +130,8 @@ class Job(Base):
     id = Column(String, primary_key=True)
     title = Column(String)
     org = Column(String)
+    org_key = Column(String, index=True)
+    url_key = Column(String, index=True)
     sector = Column(String)
     source = Column(String)
     url = Column(String)
@@ -215,6 +217,9 @@ class Source(Base):
     config = Column(JSON, default=dict)
     custom = Column(Boolean, nullable=False, default=False, server_default=false())
     created_by = Column(String)
+    lease_token = Column(String)
+    lease_until = Column(Integer)
+    resume_at = Column(Integer)
 
 
 class Saved(Base):
@@ -611,6 +616,9 @@ def migrate(bind=None):
             ("push_on", f"BOOLEAN NOT NULL DEFAULT {false_lit}"),
         ],
         "sources": [
+            ("lease_token", "VARCHAR"),
+            ("lease_until", "INTEGER"),
+            ("resume_at", "INTEGER"),
             ("kind", "VARCHAR NOT NULL DEFAULT 'builtin'"),
             ("enabled", f"BOOLEAN NOT NULL DEFAULT {true_lit}"),
             ("sector", "VARCHAR NOT NULL DEFAULT 'private'"),
@@ -620,6 +628,8 @@ def migrate(bind=None):
             ("created_by", "VARCHAR"),
         ],
         "jobs": [
+            ("org_key", "VARCHAR"),
+            ("url_key", "VARCHAR"),
             ("scope", "VARCHAR NOT NULL DEFAULT 'public'"),
             ("owner_id", "INTEGER REFERENCES users(id)"),
             ("origin_kind", "VARCHAR NOT NULL DEFAULT 'feed'"),
@@ -663,6 +673,8 @@ def migrate(bind=None):
                     )
                     added.setdefault(table, set()).add(col_name)
         if "jobs" in existing_tables:
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_jobs_org_key ON jobs (org_key)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_jobs_url_key ON jobs (url_key)"))
             conn.execute(
                 text("CREATE INDEX IF NOT EXISTS ix_jobs_scope ON jobs (scope)")
             )

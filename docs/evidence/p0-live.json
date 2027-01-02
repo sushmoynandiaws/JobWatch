@@ -1,0 +1,193 @@
+{
+  "started_dhaka": "2027-01-02T11:28:52+06:00",
+  "pgvector": "1.0.0",
+  "postgres": "17.12 (Debian 17.12-1.pgdg13+1)",
+  "hnsw": [
+    "ix_job_vectors_hnsw",
+    "ix_user_vectors_hnsw"
+  ],
+  "injected_timeout_retry_seconds": 60,
+  "feeds_registered": 61,
+  "feeds_checked": 61,
+  "errors": {},
+  "cross_source_merges": 172,
+  "recovered_rows": 14,
+  "rows_by_feed": {
+    "ActionAid Bangladesh": 8,
+    "BD Govt Job": 89,
+    "BDJobs.com Official": 337,
+    "BDJobs Live · Administration": 12,
+    "BDJobs Live · Agriculture": 2,
+    "BDJobs Live · Banking": 24,
+    "BDJobs Live · Closing tomorrow": 5,
+    "BDJobs Live · Commercial": 8,
+    "BDJobs Live · Construction and repairs": 1,
+    "BDJobs Live · Contracts": 1,
+    "BDJobs Live · Data entry": 8,
+    "BDJobs Live · Delivery": 2,
+    "BDJobs Live · Design": 1,
+    "BDJobs Live · Development": 3,
+    "BDJobs Live · Driving": 2,
+    "BDJobs Live · E-commerce": 11,
+    "BDJobs Live · Education": 8,
+    "BDJobs Live · Engineering": 15,
+    "BDJobs Live · Entry level": 11,
+    "BDJobs Live · Featured": 30,
+    "BDJobs Live · Finance": 21,
+    "BDJobs Live · Full time": 34,
+    "BDJobs Live · Garments": 8,
+    "BDJobs Live · Government": 30,
+    "BDJobs Live · Graphic design": 6,
+    "BDJobs Live · Health": 6,
+    "BDJobs Live · Healthcare": 6,
+    "BDJobs Live · Hospitality": 10,
+    "BDJobs Live · HR": 10,
+    "BDJobs Live · Internships": 21,
+    "BDJobs Live · IT": 30,
+    "BDJobs Live · Latest": 21,
+    "BDJobs Live · Legal": 4,
+    "BDJobs Live · Marketing": 30,
+    "BDJobs Live · Media": 4,
+    "BDJobs Live · Nursing": 3,
+    "BDJobs Live · Office assistants": 2,
+    "BDJobs Live · Other fields": 7,
+    "BDJobs Live · Part time": 4,
+    "BDJobs Live · Production": 10,
+    "BDJobs Live · Reception": 2,
+    "BDJobs Live · Regulatory affairs": 2,
+    "BDJobs Live · Remote": 6,
+    "BDJobs Live · Research": 3,
+    "BDJobs Live · Retail": 4,
+    "BDJobs Live · Sales representatives": 4,
+    "BDJobs Live · Security guards": 2,
+    "BDJobs Live · Security services": 5,
+    "BDJobs Live · Supply chain": 9,
+    "BDJobs Live · Support": 15,
+    "BDJobs Live · Technical trades": 5,
+    "BDJobs · Sectors": 742,
+    "BDJobs · Textile & RMG": 303,
+    "BITAC · Teletalk": 1,
+    "Eastern University": 1,
+    "icddr,b": 4,
+    "Presidency University": 10,
+    "The Business Standard": 12,
+    "UNICEF Bangladesh": 3,
+    "University of Dhaka": 14,
+    "UNJobs Bangladesh": 25
+  },
+  "cursor": {
+    "total_pages": 92,
+    "next_page": 6
+  },
+  "government_cursor": {
+    "total_pages": 99,
+    "next_page": 3
+  },
+  "unique_jobs": 1742,
+  "by_sector": {
+    "private": 1609,
+    "govt": 133
+  },
+  "categories": {
+    "Finance / Accounting": 163,
+    "Business / Marketing": 581,
+    "Human resources": 88,
+    "Textile / RMG": 327,
+    "Engineering": 419,
+    "Operations": 285,
+    "Education": 124,
+    "Law": 33,
+    "Health": 149,
+    "Social sciences": 152,
+    "Skilled trades": 40,
+    "CSE / IT": 142,
+    "Science": 129,
+    "Design / Media": 117,
+    "Arts / Humanities": 26,
+    "Agriculture": 67,
+    "Hospitality / Tourism": 29,
+    "Transport / Security": 30,
+    "Office support": 40,
+    "Environment": 14
+  },
+  "uncategorized": 194,
+  "mirrors": 137,
+  "samples": [
+    {
+      "source": "University of Dhaka",
+      "title": "Lecturer, Institute of Modern Languages (11 post)",
+      "org": "University of Dhaka",
+      "deadline": "2027-01-13",
+      "url": "https://jobs.du.ac.bd/job_details/393"
+    },
+    {
+      "source": "icddr,b",
+      "title": "Specimen Receptionist with the Clinical and Diagnostic Services (Adv#165/2026).",
+      "org": "icddr,b",
+      "deadline": "2027-01-09",
+      "url": "https://career.icddrb.org/vacancy-preview/32323"
+    },
+    {
+      "source": "BD Govt Job",
+      "title": "ক্রয় কর্মকর্তা",
+      "org": "বাংলাদেশ শিল্প কারিগরি সহায়তা কেন্দ্র",
+      "deadline": "2027-01-14",
+      "url": "https://bdgovtjob.net/bitac-job-circular/"
+    },
+    {
+      "source": "ActionAid Bangladesh",
+      "title": "Inspirator – Social Movement and Youth Leadership Development",
+      "org": "ActionAid Bangladesh",
+      "deadline": "2027-01-05",
+      "url": "https://jobs.actionaidbd.org/job-details/eyJpdiI6ImhvYVRYcXJUVkN2TmFQNFpXRUdKZmc9PSIsInZhbHVlIjoiKzlzMFM4UzE5aXpnNEpRRWplWXpaZz09IiwibWFjIjoiNGM2ZThlNzRjODZjMDRkZjg0NDljM2JlNTkyYTEzODA0ZTMzNGJlMWZkMGNhZGI1MzFhNmNiNTUxMjU2MDZiYSJ9"
+    },
+    {
+      "source": "BDJobs.com Official",
+      "title": "Officer/ Sr. Officer - Sales & Marketing ( Embroidery & Screen Printing)",
+      "org": "A Reputed Garments Manufacturing Company in Bangladesh",
+      "deadline": "2027-01-30",
+      "url": "https://bdjobs.com/h/details/1572995"
+    },
+    {
+      "source": "BDJobs · Textile & RMG",
+      "title": "Product Development Manager",
+      "org": "100% Export Oriented Group of Companies",
+      "deadline": "2027-01-02",
+      "url": "https://bdjobs.com/h/details/1563486"
+    },
+    {
+      "source": "The Business Standard",
+      "title": "Country Director",
+      "org": "Muslim Aid",
+      "deadline": "2027-01-03",
+      "url": "https://www.tbsnews.net/job/country-director-muslim-aid-1642346"
+    }
+  ],
+  "in_app_matches": {
+    "Health": 99,
+    "Finance / Accounting": 154,
+    "Education": 119,
+    "Textile / RMG": 284
+  },
+  "replay_new": 0,
+  "replay_extra_alerts": 0,
+  "embedded": 1742,
+  "search": {
+    "accountant": [
+      "Accounts Manager",
+      "Accounts Associate",
+      "Finance & Accounts Executive - International Operations"
+    ],
+    "medical technologist": [
+      "Medical Technologist (Lab)",
+      "Assistant Medical Technologist with the Clinical and Diagnostic Services (Adv#166/2026).",
+      "Medical Technologist (Lab), Biochemistry and Immunology/Microbiology/Clinical Pathology"
+    ],
+    "textile merchandiser": [
+      "Sr. Merchandiser/Merchandiser (Knit Garments)",
+      "Merchandiser (Knit & Woven)",
+      "Assistant Merchandiser/ Merchandiser (Knit Outwear Garments)"
+    ]
+  },
+  "completed_dhaka": "2027-01-02T11:31:01+06:00"
+}

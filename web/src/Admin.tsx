@@ -996,6 +996,7 @@ export function Admin({
                   : t("বেসরকারি", "Non-govt")}
               </span>
             )}
+            {s.running && <span className="tag capture">{t("স্ক্যান চলছে", "Scanning")}</span>}
             {!isEnabled && (
               <span className="tag paused">{t("বিরতিতে", "Paused")}</span>
             )}
@@ -1028,12 +1029,24 @@ export function Admin({
             {s.interval_min
               ? " · " + s.interval_min + t(" মি.", "m")
               : ""}{" "}
-            · {s.error || "OK"} · {s.checked ? datetime(s.checked) : "—"}
+            · {s.error || (s.checked ? "OK" : t("অপেক্ষায়", "Pending"))} · {s.checked ? datetime(s.checked) : "—"}
           </small>
-          {s.custom &&
+          {s.pagination && (
+            <small>
+              {t("পরবর্তী পৃষ্ঠা", "Next page")} {s.pagination.next_page}
+              {s.pagination.total_pages > 0 && " / " + s.pagination.total_pages}
+            </small>
+          )}
+          {Boolean(s.failures) && (
+            <small>
+              {t("টানা ব্যর্থতা", "Consecutive failures")} {s.failures}
+              {s.resume_at ? " · " + t("আবার চালু হবে", "Resumes") + " " + datetime(s.resume_at) : ""}
+            </small>
+          )}
+          {isEnabled &&
             (typeof s.bandit_rate === "number" || Boolean(s.next_due)) && (
-              <small className="green">
-                {typeof s.bandit_rate === "number" && (
+              <small className={s.error ? "" : "green"}>
+                {s.custom && typeof s.bandit_rate === "number" && (
                   <>
                     {t("ব্যান্ডিট হার", "Bandit hit rate")}:{" "}
                     {t(
@@ -1042,10 +1055,10 @@ export function Admin({
                     )}
                   </>
                 )}
-                {typeof s.bandit_rate === "number" && s.next_due ? " · " : ""}
+                {s.custom && typeof s.bandit_rate === "number" && s.next_due ? " · " : ""}
                 {s.next_due && (
                   <>
-                    {t("পরবর্তী চেক", "Next check")}: {datetime(s.next_due)}
+                    {s.error ? t("আবার চেষ্টা", "Retry") : t("পরবর্তী চেক", "Next check")} {datetime(s.next_due)}
                   </>
                 )}
               </small>

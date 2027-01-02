@@ -176,6 +176,10 @@ export type SourceItem = {
   config?: Record<string, unknown>;
   next_due?: number | null;
   bandit_rate?: number | null;
+  running?: boolean;
+  failures?: number;
+  resume_at?: number | null;
+  pagination?: { next_page: number; total_pages: number } | null;
 };
 export type SubmissionItem = {
   id: number;

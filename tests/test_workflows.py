@@ -39,6 +39,9 @@ def clean(monkeypatch):
         "SMTP_HOST",
         "SMTP_USER",
         "SMTP_PASSWORD",
+        "RESEND_API_KEY",
+        "BREVO_API_KEY",
+        "CRAWLER_QUEUE_ONLY",
         "TELEGRAM_BOT_TOKEN",
         "TELEGRAM_BOT_NAME",
     ]:
@@ -282,6 +285,53 @@ def test_profile_and_deadline_change():
     assert c.post("/api/read").is_success
     assert all(n["seen"] for n in c.get("/api/state").json()["notices"])
     assert date_from_bn("১৪ জানুয়ারি ২০২৭ বিকাল ৫:০০ ঘটিকা") == ("2027-01-14", 1799924400)
+
+
+@pytest.mark.parametrize("provider,receipt", [("RESEND_API_KEY", "id"), ("BREVO_API_KEY", "messageId")])
+def test_https_mail_requires_receipt(monkeypatch, provider, receipt):
+    monkeypatch.setenv("SMTP_FROM", "Alerts <alerts@example.org>")
+    monkeypatch.setenv(provider, "test-key")
+    response = {}
+
+    def post(url, *, headers, json, **kwargs):
+        assert url.startswith("https://") and kwargs["follow_redirects"] is False
+        assert json["subject"] == "Message"
+        assert "test-key" not in str(json)
+        if provider == "BREVO_API_KEY":
+            assert json["sender"]["email"] == "alerts@example.org"
+            assert json["to"] == [{"email": "to@example.org"}]
+            assert headers["api-key"] == "test-key"
+        else:
+            assert json["to"] == ["to@example.org"]
+            assert headers["Authorization"] == "Bearer test-key"
+        return httpx.Response(201, json=response, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(messaging.httpx, "post", post)
+    assert messaging.configured()["email"]
+    with pytest.raises(RuntimeError):
+        messaging.mail("to@example.org", "Message", "Test")
+    response[receipt] = "accepted-id"
+    messaging.mail("to@example.org", "Message", "Test")
+
+
+def test_cloud_crawler_hands_off_to_dispatcher_without_bot_secrets(monkeypatch):
+    uid = signup(client(), "cloud@example.org")
+    monkeypatch.setenv("CRAWLER_QUEUE_ONLY", "1")
+    with db.Session.begin() as tx:
+        u = tx.get(db.User, uid)
+        u.tg_chat, u.tg_on, u.mail_on = "123", True, True
+        messaging.notify(tx, u, "one", "test", "Test", "Match")
+        messaging.notify(tx, u, "one", "test", "Test", "Match")
+    messaging.deliver()
+    with db.Session() as tx:
+        item = tx.query(db.Delivery).one()
+        assert item.channel == "telegram" and item.attempts == 0
+    monkeypatch.delenv("CRAWLER_QUEUE_ONLY")
+    calls = []
+    monkeypatch.setattr(messaging, "bot", lambda method, data: calls.append(method))
+    messaging.deliver()
+    messaging.deliver()
+    assert calls == ["sendMessage"]
 
 
 def test_delivery(monkeypatch):

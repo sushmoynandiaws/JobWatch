@@ -7,7 +7,7 @@ import time
 import unicodedata
 from datetime import date, datetime, timedelta
 from datetime import time as clock
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -93,6 +93,14 @@ def record(
         if source == "ActionAid Bangladesh"
         else url.split("?")[0]
     )
+    if source != "ActionAid Bangladesh":
+        # Some ATS detail links differ only by requisition ID.
+        params = sorted(
+            (k.lower(), v) for k, v in parse_qsl(urlsplit(url).query)
+            if k.lower() in {"id", "jid", "jobid", "job_id", "job", "gh_jid", "requisitionid"}
+        )
+        if params:
+            identity += "?" + urlencode(params)
     key = "|".join([normalize(org), normalize(title), identity])
     row = {
         "id": hashlib.sha256(key.encode()).hexdigest()[:24],
@@ -218,19 +226,39 @@ def govt_items(doc, url):
         )
 
 
-def gov_fetch(client, url):
+def gov_fetch(client, url, *, cursor=None):
     doc = page(client, url)
     links = [a["href"] for a in doc.select("article .bdg-card-title a[href]")]
-    # Also keep the original reference notice under observation while it is active.
+    if not links:
+        raise ValueError("No government circular links")
+    # Retain the original watched bulletin while the initial archive sweep catches up.
     if today() <= "2027-01-14":
         links.append("https://bdgovtjob.net/bitac-job-circular/")
+    yield from _read_gov_links(client, links)
+    if cursor is not None and url == GOV:
+        pages = [int(m[1]) for a in doc.select("a[href]")
+                 if (m := re.fullmatch(re.escape(GOV) + r"page/(\d+)/?", a["href"]))]
+        if pages:
+            total = max(pages)
+            pg = min(total, max(2, int(cursor.get("next_page", 2))))
+            archive = page(client, f"{GOV}page/{pg}/")
+            archive_links = [a["href"] for a in archive.select("article .bdg-card-title a[href]")]
+            if not archive_links:
+                raise ValueError("Empty government archive page")
+            yield from _read_gov_links(client, [link for link in archive_links if link not in links])
+            cursor.update(total_pages=total, next_page=pg + 1 if pg < total else 2)
+
+
+def _read_gov_links(client, links):
     failed = 0
     for link in dict.fromkeys(links):
         if urlsplit(link).netloc != "bdgovtjob.net" or not link.startswith("https://"):
             continue
         time.sleep(0.9)
         try:
-            yield from govt_items(page(client, link), link)
+            for row in govt_items(page(client, link), link):
+                if row["deadline"] >= today():
+                    yield row
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in {403, 429}:
                 raise
@@ -482,6 +510,7 @@ def bdjobs_official(
     url,
     *,
     pages: int = 3,
+    cursor: dict | None = None,
     keyword: str = "",
     source_name: str = "BDJobs.com Official",
 ):
@@ -495,15 +524,25 @@ def bdjobs_official(
         "Origin": "https://jobs.bdjobs.com",
         "Referer": "https://jobs.bdjobs.com/",
     }
-    for pg in range(1, max(1, pages) + 1):
+    # Always cover the head. Sweep the rest with one overlapping page, even
+    # when the first page is unchanged. The caller commits cursor + jobs together.
+    start = max(2, int(cursor.get("next_page", 2))) if cursor is not None else 2
+    for pg in [1, *range(start, start + max(0, pages - 1))]:
         resp = client.get(
             f"{base}?pg={pg}&rpp=50&isPro=0{kw_qs}",
             headers=headers,
         )
         resp.raise_for_status()
         payload = resp.json()
+        if "data" not in payload or str(payload.get("statuscode", "1")) != "1":
+            raise ValueError("Unexpected Bdjobs response")
+        total = int((payload.get("common") or {}).get("totalpages") or 0)
         items = [*(payload.get("data") or []), *(payload.get("premiumData") or [])]
         if not items:
+            if total and pg <= total:
+                raise ValueError("Empty page within Bdjobs result set")
+            if cursor is not None:
+                cursor["next_page"] = 2
             break
         for it in items:
             if not isinstance(it, dict):
@@ -563,6 +602,13 @@ def bdjobs_official(
                 work_mode=work_mode,
                 seniority=seniority,
             )
+        if cursor is not None:
+            cursor["total_pages"] = total
+            if (total and pg >= total) or (not total and len(payload["data"] or []) < 50):
+                cursor["next_page"] = 2
+                break
+            if pg > 1:
+                cursor["next_page"] = max(start + 1, pg)
 
 
 _TEXTILE_KEYWORDS = ("textile", "garments", "merchandiser", "apparel")
@@ -608,6 +654,7 @@ def bdjobs_textile_rmg(client, url, *, pages_per_kw: int = 2):
 def bdjobs_all_sectors(client, url, *, keywords=_BDJOBS_SECTOR_KEYWORDS):
     """Fetch freshest openings across all major Bangladesh career sectors from BDJobs API."""
     seen_urls: set[str] = set()
+    failures = []
     for kw in keywords:
         try:
             for row in bdjobs_official(
@@ -621,10 +668,15 @@ def bdjobs_all_sectors(client, url, *, keywords=_BDJOBS_SECTOR_KEYWORDS):
                     continue
                 seen_urls.add(row["url"])
                 yield row
-        except Exception as exc:  # noqa: BLE001 - isolate single-sector transient errors
+        except Exception as exc:
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (403, 429):
+                raise
+            failures.append(kw)
             logging.getLogger("jobwatch").debug(
                 "BDJobs sector %s skipped: %s", kw, type(exc).__name__
             )
+    if failures:
+        raise ValueError("Incomplete Bdjobs sector scan")
 
 
 def unjobs_bd(client, url):

@@ -70,6 +70,29 @@ def embeddings_url() -> str | None:
         return None
 
 
+def _local_vectors():
+    from .semantic import DIRECTORY, FILES
+
+    return (
+        os.getenv("JOB_AI_PROVIDER", "local").strip().lower() == "local"
+        and os.getenv("JOB_SEMANTIC", "1").strip().lower() not in ("0", "no", "false", "off")
+        and has_pgvector()
+        and all((DIRECTORY / name).is_file() for name in FILES)
+    )
+
+
+def vectors_enabled():
+    return bool(embeddings_url() or _local_vectors())
+
+
+def _space():
+    # A provider change must never compare unrelated embedding spaces.
+    if _local_vectors():
+        return "e5-small-v1:"
+    model = os.getenv("JOB_EMBED_MODEL") or "gemini-embedding-001"
+    return hashlib.sha256(model.encode()).hexdigest()[:16] + ":"
+
+
 def _normalize_vector(raw) -> list[float] | None:
     if not isinstance(raw, list) or len(raw) != EMBED_DIM:
         return None
@@ -83,15 +106,26 @@ def _normalize_vector(raw) -> list[float] | None:
     return [round(float(x), 6) for x in arr.tolist()]
 
 
-def embed_texts(texts: list[str]) -> list[list[float]] | None:
-    """Embed texts into normalized 768-dim float vectors via OpenAI-compatible HTTPS API."""
+def embed_texts(texts: list[str], *, query=False) -> list[list[float]] | None:
+    """Embed texts into normalized 768-dim float vectors via the local E5 model or the configured API."""
     if not texts:
         return []
-    url = embeddings_url()
-    if not url:
-        return None
     cleaned = [" ".join(str(t or "").split())[:2000] for t in texts]
     if any(not t for t in cleaned):
+        return None
+    if _local_vectors():
+        from .semantic import encoder
+
+        try:
+            prefix = "query: " if query else "passage: "
+            vecs = encoder()[0]([prefix + t for t in cleaned])
+            # Zero padding preserves E5 cosine distances in the existing vector(768) index.
+            return np.pad(vecs, ((0, 0), (0, EMBED_DIM - vecs.shape[1]))).tolist()
+        except Exception as exc:  # noqa: BLE001 - ONNX errors must leave rule-based matching available
+            log.warning("Local embedding failed: %s", type(exc).__name__)
+            return None
+    url = embeddings_url()
+    if not url:
         return None
     model = (os.getenv("JOB_EMBED_MODEL") or "gemini-embedding-001").strip() or "gemini-embedding-001"
     headers = {"Authorization": "Bearer " + os.environ["JOB_AI_KEY"].strip()}
@@ -183,7 +217,7 @@ def _pgvec_literal(vec: list[float]) -> str:
 
 
 def _fingerprint(content: str) -> str:
-    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+    return _space() + hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
 def _read_pg_embedding(db, job_id: str) -> list[float] | None:
@@ -204,7 +238,7 @@ def _read_pg_embedding(db, job_id: str) -> list[float] | None:
 
 def upsert_job_vector(job_id: str) -> list[float] | None:
     """Embed a public open job if changed, outside any DB write lock."""
-    if not embeddings_url():
+    if not vectors_enabled():
         return None
     pg = has_pgvector()
     # Phase A (short read): inspect job and cached vector
@@ -273,7 +307,7 @@ def upsert_job_vector(job_id: str) -> list[float] | None:
 
 def sync_user_vector(user_id: int) -> bool:
     """Embed a user's anonymized profile + active watch prompts outside any DB write lock."""
-    if not embeddings_url():
+    if not vectors_enabled():
         return False
     # Phase A (short read)
     with Session() as rdb:
@@ -318,7 +352,7 @@ def sync_user_vector(user_id: int) -> bool:
         return False
 
     # Phase B (NO open DB transaction)
-    vecs = embed_texts([content])
+    vecs = _embed_query(content)
     if not vecs:
         return False
     vec = vecs[0]
@@ -359,7 +393,7 @@ def sync_user_vector(user_id: int) -> bool:
 
 def sync_user_vector_async(user_id: int) -> None:
     """Fire-and-forget daemon sync for a user vector when embeddings are enabled."""
-    if not embeddings_url():
+    if not vectors_enabled():
         return
 
     def _run():
@@ -380,12 +414,12 @@ def _top_user_candidates(
                 text(
                     "SELECT user_id, 1 - (embedding <=> CAST(:vec AS vector(768))) AS sim "
                     "FROM user_vectors "
-                    "WHERE embedding IS NOT NULL "
+                    "WHERE embedding IS NOT NULL AND fingerprint LIKE :space "
                     "AND 1 - (embedding <=> CAST(:vec AS vector(768))) >= :thr "
                     "ORDER BY embedding <=> CAST(:vec AS vector(768)) "
                     "LIMIT :lim"
                 ),
-                {"vec": _pgvec_literal(job_vec), "thr": float(threshold), "lim": int(limit)},
+                {"space": _space() + "%", "vec": _pgvec_literal(job_vec), "thr": float(threshold), "lim": int(limit)},
             ).all()
             return [(int(uid), float(sim)) for uid, sim in rows]
 
@@ -415,7 +449,7 @@ def reverse_match_job(job_id: str, *, threshold: float = 0.72) -> int:
     """Embed a newly arrived public job and alert semantically matching eligible users."""
     from . import worker
 
-    if not embeddings_url():
+    if not vectors_enabled():
         return 0
     job_vec = upsert_job_vector(job_id)
     if not job_vec:
@@ -426,6 +460,7 @@ def reverse_match_job(job_id: str, *, threshold: float = 0.72) -> int:
 
     alerted = 0
     with worker.matching_lock, Session.begin() as tx:
+        worker.lock_match_delivery(tx)
         job = tx.get(Job, job_id)
         if (
             not job
@@ -456,6 +491,8 @@ def reverse_match_job(job_id: str, *, threshold: float = 0.72) -> int:
                 continue
             full_res = matching.assess(job, p)
             constraint_res = matching.assess(job, {**p, "subjects": [], "keywords": []})
+            if _local_vectors() and not matching.should_notify(full_res, p):
+                continue
             if full_res["blocked"] or not matching.should_notify(constraint_res, p):
                 continue
             already = tx.scalar(
@@ -485,7 +522,7 @@ def reverse_match_job(job_id: str, *, threshold: float = 0.72) -> int:
 
 def reverse_match_many(job_ids: list[str], *, threshold: float = 0.72) -> int:
     """Safely run reverse_match_job for a bounded batch of newly ingested public jobs."""
-    if not job_ids or not embeddings_url():
+    if not job_ids or not vectors_enabled():
         return 0
     total = 0
     for jid in list(dict.fromkeys(job_ids))[:20]:
@@ -498,7 +535,7 @@ def reverse_match_many(job_ids: list[str], *, threshold: float = 0.72) -> int:
 
 def backfill_open_jobs(batch_size: int = 25, max_jobs: int = 150) -> dict:
     """Batch-embed open public jobs missing a fresh JobVector without holding DB locks during I/O."""
-    if not embeddings_url():
+    if not vectors_enabled():
         return {"checked": 0, "embedded": 0, "skipped": 0, "remaining": 0}
     if not backfill_lock.acquire(blocking=False):
         return {"checked": 0, "embedded": 0, "skipped": 0, "remaining": 0}
@@ -565,10 +602,25 @@ def backfill_open_jobs(batch_size: int = 25, max_jobs: int = 150) -> dict:
                 break
             ts = now()
             with Session.begin() as wdb:
+                if pg:
+                    # Pipeline the whole batch. SELECT guards a job that was
+                    # pruned while its embedding was being computed.
+                    wdb.execute(text(
+                        "INSERT INTO job_vectors (job_id, fingerprint, vec_json, updated, embedding) "
+                        "SELECT id, :fp, CAST('[]' AS json), :ts, CAST(:vec AS vector(768)) "
+                        "FROM jobs WHERE id=:jid AND scope='public' "
+                        "ON CONFLICT(job_id) DO UPDATE SET fingerprint=excluded.fingerprint, "
+                        "vec_json=excluded.vec_json, updated=excluded.updated, embedding=excluded.embedding"
+                    ), [
+                        {"fp": fp, "jid": jid, "ts": ts, "vec": _pgvec_literal(vec)}
+                        for (jid, fp, _), vec in zip(batch, vecs, strict=True)
+                    ])
+                    embedded += len(batch)
+                    continue
                 for (jid, fp, _content), vec in zip(batch, vecs, strict=True):
                     if not wdb.get(Job, jid):
                         continue
-                    stored_json = [] if pg else vec
+                    stored_json = vec
                     try:
                         with wdb.begin_nested():
                             wdb.merge(
@@ -587,14 +639,6 @@ def backfill_open_jobs(batch_size: int = 25, max_jobs: int = 150) -> dict:
                             row.vec_json = stored_json
                             row.updated = ts
                             wdb.flush()
-                    if pg:
-                        wdb.execute(
-                            text(
-                                "UPDATE job_vectors SET embedding = CAST(:vec AS vector(768)) "
-                                "WHERE job_id = :jid"
-                            ),
-                            {"vec": _pgvec_literal(vec), "jid": jid},
-                        )
                     embedded += 1
 
         return {
@@ -607,17 +651,24 @@ def backfill_open_jobs(batch_size: int = 25, max_jobs: int = 150) -> dict:
         backfill_lock.release()
 
 
+def _embed_query(content):
+    if _local_vectors():
+        return embed_texts([content], query=True)
+    return embed_texts([content])
+
+
 def _query_embed_cached(query: str) -> list[float] | None:
     norm_key = " ".join((query or "").strip().lower().split())[:160]
     if not norm_key:
         return None
+    norm_key = _space() + norm_key
     ts = now()
     with _qcache_lock:
         hit = _qcache.get(norm_key)
         if hit and (ts - hit[0]) < _QCACHE_TTL:
             _qcache.move_to_end(norm_key)
             return hit[1]
-    vecs = embed_texts([query.strip()[:160]])
+    vecs = _embed_query(query.strip()[:160])
     if not vecs:
         return None
     vec = vecs[0]
@@ -639,7 +690,7 @@ def search_jobs_semantic(
     """Search open public jobs semantically using pgvector HNSW or vectorized NumPy fallback."""
     pg = has_pgvector()
     backend = "pgvector" if pg else "numpy"
-    if not embeddings_url():
+    if not vectors_enabled():
         return {"enabled": False, "backend": backend, "hits": []}
 
     qvec = _query_embed_cached(query)
@@ -664,12 +715,13 @@ def search_jobs_semantic(
                     "AND j.deadline >= :today "
                     "AND (j.closes IS NULL OR j.closes > :now_ts) "
                     "AND (:sector = 'all' OR j.sector = :sector) "
-                    "AND jv.embedding IS NOT NULL "
+                    "AND jv.embedding IS NOT NULL AND jv.fingerprint LIKE :space "
                     "ORDER BY jv.embedding <=> CAST(:vec AS vector(768)) "
                     "LIMIT :lim"
                 ),
                 {
                     "vec": _pgvec_literal(qvec),
+                    "space": _space() + "%",
                     "today": cur_today,
                     "now_ts": cur_ts,
                     "sector": sec,
@@ -892,7 +944,7 @@ def hybrid_search_jobs(
     use_vec = (not is_pg) or pg_vec
     q_vec = (
         _query_embed_cached(q)
-        if (use_vec and len(q) >= 3 and embeddings_url())
+        if (use_vec and len(q) >= 3 and vectors_enabled())
         else None
     )
 

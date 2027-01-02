@@ -101,6 +101,7 @@ def encoder():
         "Skilled trades": "Maintenance technician|Electrician|Mechanic|Welder|কারিগর",
         "Transport / Security": "Delivery rider|Truck driver|Security guard|গাড়ি চালক|নিরাপত্তা প্রহরী",
         "Office support": "Receptionist|Office assistant|Data entry operator|অফিস সহায়ক|কম্পিউটার অপারেটর",
+        "Textile / RMG": "Textile engineer|Garment merchandiser|Apparel production supervisor|পোশাক শিল্প|টেক্সটাইল প্রকৌশলী",
         "Operations": "Operations officer|Supply chain coordinator|Customer support agent|Logistics manager",
     }
     labels = [(group, title) for group in GROUPS for title in anchors[group].split("|")]

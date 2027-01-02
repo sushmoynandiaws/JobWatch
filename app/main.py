@@ -267,6 +267,10 @@ def health(db=DB):
     return {
         "ok": True,
         "service": "jobwatch-bd",
+        "revision": os.getenv("RENDER_GIT_COMMIT", "")[:12],
+        "workers": os.getenv("WORKERS", "1") == "1",
+        "channels": messaging.configured(),
+        "email_transport": messaging.email_transport(),
         "semantic": enrichment.semantic_enabled(),
         "ai_gateway": gateway.provider(),
         "search_provider": search_providers.configured()[1],
@@ -1009,7 +1013,7 @@ def channel_settings(
                 "JobWatch BD · Verify alerts",
                 f"Paste this code into your signed-in JobWatch BD account within 15 minutes:\n{code}",
             )
-        except (OSError, ValueError, KeyError, RuntimeError):
+        except (OSError, ValueError, KeyError, RuntimeError, httpx.HTTPError):
             raise HTTPException(503, "Could not send verification email.")
         db.commit()
         return {"verify": True}
@@ -1065,7 +1069,11 @@ def source_dict(s):
     )
     raw_cfg = out["config"] or {}
     out.update(bandit_poller.bandit_summary(raw_cfg))
-    out["config"] = {k: v for k, v in raw_cfg.items() if k != "_bandit"}
+    out["config"] = {k: v for k, v in raw_cfg.items() if not k.startswith("_")}
+    out["running"] = bool(s.lease_until and s.lease_until > now())
+    out["resume_at"] = s.resume_at
+    out["failures"] = (raw_cfg.get("_bandit") or {}).get("_fail_streak", 0)
+    out["pagination"] = raw_cfg.get("_cursor")
     return out
 
 
@@ -1235,7 +1243,7 @@ def _state_etag(db, u, cur_today: str, cur_ts: int) -> str:
         tuple(sorted(msg_cfg.items())),
         search_ok,
         search_prov,
-        bool(vector_rag.embeddings_url()),
+        bool(vector_rag.vectors_enabled()),
         _google_configured(),
         gateway.provider(),
     ]
@@ -1438,7 +1446,7 @@ def state(req: Request, u=OPTIONAL, db=DB):
             "search_provider": search_prov,
             "search_providers": search_providers.active_providers(),
             "radar_enabled": search_ok,
-            "vector_rag": bool(vector_rag.embeddings_url()),
+            "vector_rag": bool(vector_rag.vectors_enabled()),
             "live_sse": True,
             "exa_webhook": bool((os.getenv("EXA_WEBHOOK_SECRET") or "").strip()),
             "websub": bool((os.getenv("WEBSUB_SECRET") or "").strip()),
@@ -2929,6 +2937,11 @@ def update_admin_source(name: str, data: SourceUpdate, u=ADMIN, db=DB):
         src.interval_min = data.interval_min
     if data.enabled is not None:
         src.enabled = data.enabled
+    # Invalidate pending responses and stale HTTP validators on an admin edit.
+    src.lease_token = src.lease_until = src.resume_at = None
+    src.config = {k: v for k, v in (src.config or {}).items() if not k.startswith("_") or (k == "_cursor" and not src.custom)}
+    if src.enabled:
+        src.config["_bandit"] = {"next_due": 0}
     db.add(
         Audit(
             actor=u.email,
@@ -3053,7 +3066,7 @@ def sync(u=ADMIN, db=DB):
 @app.post("/api/admin/vectors/backfill")
 def admin_vectors_backfill(u=ADMIN, db=DB):
     limit(("vector-backfill", u.id), 3, 600)
-    if not vector_rag.embeddings_url():
+    if not vector_rag.vectors_enabled():
         raise HTTPException(400, "Vector embeddings are not configured.")
     if vector_rag.backfill_lock.locked():
         return {"ok": True, "started": False, "running": True}

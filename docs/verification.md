@@ -71,3 +71,25 @@ Actual delivery to a public mail provider or Telegram account remains unverified
 [Desktop](evidence/jobs-1360.png) · [Mobile](evidence/jobs-390.png) · [Matches](evidence/matches.png) · [Schedule](evidence/schedule.png) · [Pending reminder](evidence/reminders.png) · [Delivered reminder](evidence/inbox.png) · [Admin plans](evidence/admin.png)
 
 ![Reminder in the test account inbox](evidence/inbox.png)
+
+
+## Bangladesh crawler verification, 2 January 2027
+
+[Run summary and per-feed counts](evidence/p0-live.json) · [Opt-in live test](../tests/live_crawl.py) · [Scheduler](../app/crawl.py)
+
+The live test ran from 11:28:52 to 11:31:01 in Dhaka. A disposable PostgreSQL 17 instance had both pgvector HNSW indexes. The test read the production adapters' public URLs and used only local test profiles. It did not send external notifications or touch the hosted application database.
+
+| Observation | Result |
+| --- | --- |
+| Built-in feeds attempted | 61, zero reported fetch errors |
+| Canonical listings stored | 1,742 across 133 classified government and 1,609 classified private or NGO |
+| Listings with alternate sources | 137 |
+| Rule-based subject tags | All 20 groups represented, 194 retained without a tag |
+| In-app matches for four independent test profiles | Health 99, Finance / Accounting 154, Education 119, Textile / RMG 284 |
+| Injected timeout before reading the Dhaka University feed | 60-second retry scheduled, clock advanced, 14 distinct listings recovered |
+| Repeated live university scan | 0 extra listings and 0 extra alerts |
+| Local E5 vectors indexed | 1,742. Queries for accountant, medical technologist and textile merchandiser returned corresponding roles. |
+
+A separate two-worker replay used the real [Economics](https://jobs.du.ac.bd/job_details/394) and [Sculpture](https://jobs.du.ac.bd/job_details/397) posts. The replay exposed the first post, then added the second and advanced the scheduler clock by one day. Only one worker inserted the newly visible post. The Education inbox grew from one match to two and stayed at two on a repeat run. The release schedule was simulated.
+
+Feed counts include overlapping category pages. These observations cover one pass of the built-in Bangladesh feeds. The Bdjobs archive checkpoint was page 6 of 92, and the government archive checkpoint was page 3 of 99. Later runs resume there. Counts do not measure recall across the internet, OCR accuracy on every listing, or external delivery rates.

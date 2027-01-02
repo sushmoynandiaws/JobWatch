@@ -964,3 +964,147 @@ def test_real_circular_matches():
     s = c.get("/api/state").json()
     assert len(s["notices"]) == 1 and "PDF · p.2" in s["jobs"][0]["reasons"]
     print("Real circulars verified: BITAC OCR and DU IBA PDF-only subject + CGPA.")
+
+
+def test_sponsorship_lifecycle_and_private_requests(monkeypatch):
+    from app import sponsorship
+
+    admin, visitor = client(), client()
+    uid = signup(admin, "publisher@example.org")
+    with db.Session.begin() as tx:
+        tx.get(db.User, uid).admin = True
+    base = "/api/admin/sponsorship"
+    request_url = "/api/sponsorship/requests"
+    assert visitor.get(base).status_code == 401
+    initial = visitor.get("/api/state")
+    assert len(initial.json()["sponsorship"]) == 4
+    assert all(s["status"] == "open" for s in initial.json()["sponsorship"])
+    assert (
+        visitor.put(base + "/banner", json={"version": 0, "status": "open"}).status_code
+        == 401
+    )
+    assert admin.put(
+        base + "/banner", json={"version": 0, "status": "open", "price": 2500}
+    ).is_success
+    proposal = {
+        "position": "banner",
+        "brand": "Example College",
+        "contact": "agent@example.org",
+        "message": "Learn design this summer",
+        "url": "https://example.org/courses",
+        "price": 2500,
+    }
+    assert (
+        visitor.post(request_url, json={**proposal, "price": None}).status_code == 409
+    )
+    assert visitor.post(request_url, json=proposal).status_code == 201
+    assert (
+        visitor.post(
+            request_url, json={**proposal, "contact": "other@example.org"}
+        ).status_code
+        == 201
+    )
+    state = visitor.get(
+        "/api/state", headers={"If-None-Match": initial.headers["etag"]}
+    )
+    assert state.status_code == 200
+    assert "Example College" not in state.text and "agent@example.org" not in state.text
+    pending = admin.get(base).json()["requests"]
+    assert len(pending) == 2 and pending[0]["contact"] == "agent@example.org"
+    edit = {
+        "version": 1,
+        "status": "live",
+        "request_id": pending[0]["id"],
+        "price": 2500,
+        "brand": proposal["brand"],
+        "url": proposal["url"],
+        "message": proposal["message"],
+        "until": "2099-01-01",
+    }
+    assert admin.put(base + "/left", json={**edit, "version": 0}).status_code == 409
+    assert admin.put(base + "/banner", json=edit).is_success
+    assert admin.put(base + "/banner", json=edit).status_code == 409
+    assert (
+        admin.put(
+            base + "/banner",
+            json={**edit, "version": 2, "request_id": pending[1]["id"]},
+        ).status_code
+        == 409
+    )
+    assert visitor.post(request_url, json=proposal).status_code == 409
+    public = visitor.get("/api/state")
+    slot = public.json()["sponsorship"][0]
+    assert (
+        slot["brand"] == "Example College"
+        and "contact" not in slot
+        and "request_id" not in slot
+    )
+    assert admin.post(base + f"/requests/{pending[1]['id']}/decline").is_success
+    assert not admin.get(base).json()["requests"]
+    edit.pop("request_id")
+    assert admin.put(
+        base + "/banner", json={**edit, "version": 2, "status": "paused"}
+    ).is_success
+    assert "Example College" not in visitor.get("/api/state").text
+    assert admin.put(base + "/banner", json={**edit, "version": 3}).is_success
+    monkeypatch.setattr(sponsorship, "today", lambda: "2099-01-02")
+    expired = visitor.get("/api/state").json()["sponsorship"][0]
+    assert expired["status"] == "open" and "brand" not in expired
+    assert admin.put(
+        base + "/banner", json={"version": 4, "status": "closed"}
+    ).is_success
+    assert visitor.post(request_url, json=proposal).status_code == 409
+
+
+def test_sponsorship_only_admin_can_publish_safe_links_and_images():
+    from base64 import b64encode
+    from io import BytesIO
+
+    from PIL import Image
+
+    admin = client()
+    uid = signup(admin, "publisher@example.org")
+    base = "/api/admin/sponsorship"
+    assert admin.get(base).status_code == 403
+    with db.Session.begin() as tx:
+        tx.get(db.User, uid).admin = True
+    draft = {
+        "brand": "Art school",
+        "version": 0,
+        "message": "Classes for graduates",
+        "status": "live",
+        "url": "https://example.org",
+    }
+    for url in [
+        "javascript:alert(1)",
+        "https://localhost/",
+        "https://test:pass@site.example.org",
+        "http://example.org",
+    ]:
+        assert admin.put(base + "/left", json={**draft, "url": url}).status_code == 422
+    assert (
+        admin.put(
+            base + "/left", json={**draft, "logo": "data:image/svg+xml;base64,PHN2Zy8+"}
+        ).status_code
+        == 422
+    )
+    assert (
+        admin.put(base + "/left", json={**draft, "until": "2000-01-01"}).status_code
+        == 422
+    )
+    buf = BytesIO()
+    Image.new("RGB", (30, 30), "blue").save(buf, "PNG")
+    too_large = (
+        "data:image/png;base64," + b64encode(buf.getvalue().ljust(200_001)).decode()
+    )
+    assert (
+        admin.put(base + "/left", json={**draft, "logo": too_large}).status_code == 422
+    )
+    draft["logo"] = "data:image/png;base64," + b64encode(buf.getvalue()).decode()
+    assert admin.put(base + "/left", json=draft).is_success
+    assert (
+        client()
+        .get("/api/state")
+        .json()["sponsorship"][2]["logo"]
+        .startswith("data:image/png;")
+    )

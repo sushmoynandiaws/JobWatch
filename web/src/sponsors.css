@@ -1,0 +1,347 @@
+.ad-layout {
+  position: relative;
+}
+.ad-book,
+.ad-creative {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  text-align: left;
+  gap: 14px;
+  padding: 17px 20px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  border: 1px solid #b5d1c6;
+  border-radius: 16px;
+  background: #f1f8f4;
+}
+.ad-book {
+  border: 1px dashed #73a994;
+  padding: 15px 17px;
+  gap: 12px;
+  color: #075940;
+}
+.ad-book strong {
+  font-size: 15px;
+}
+.ad-book small,
+.ad-line {
+  display: block;
+  font-size: 13px;
+  font-weight: 450;
+  color: #3e5f55;
+}
+.ad-book small {
+  margin-top: 2px;
+}
+.ad-book:hover,
+.ad-creative:hover {
+  border-color: var(--green);
+  background: #e7f4ed;
+}
+.ad-book > svg,
+.ad-out {
+  margin-left: auto;
+  color: var(--green);
+}
+.ad-invite,
+.ad-mark {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--green);
+  color: white;
+  font-size: 22px;
+  font-weight: 650;
+}
+.ad-invite {
+  border-radius: 50%;
+  width: 36px;
+  height: 36px;
+}
+.ad-invite svg {
+  width: 21px;
+  height: 21px;
+}
+.ad-mark img {
+  height: 100%;
+  width: 100%;
+  object-fit: contain;
+  padding: 3px;
+  background: var(--surface);
+  border-radius: inherit;
+}
+.ad-mark {
+  overflow: hidden;
+  grid-template: 100% / 100%;
+}
+.ad-copy {
+  min-width: 0;
+  line-height: 1.5;
+}
+.ad-copy strong {
+  font-size: 16px;
+}
+.ad-by {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  background: #d9ece2;
+  color: #155840;
+  padding: 2px 7px;
+  border-radius: 5px;
+  margin-right: 9px;
+  vertical-align: 2px;
+}
+.ad-line {
+  margin-top: 3px;
+}
+.ad-creative:focus-visible {
+  outline: 3px solid var(--green);
+  outline-offset: -3px;
+}
+.ad-top > .ad-banner {
+  margin-top: 20px;
+}
+.ad-mobile-invite,
+.ad-margin,
+.list .ad-right {
+  display: none;
+}
+.list .ad-creative {
+  border-radius: 0;
+  border-width: 1px 0;
+  padding: 19px 22px;
+}
+aside.stack > .ad-right,
+.ad-margin > .ad-left,
+.ad-edit > :is(.ad-left, .ad-right) {
+  flex-direction: column;
+  text-align: center;
+  position: relative;
+  padding: 35px 21px 23px;
+  gap: 12px;
+  align-self: center;
+  max-width: 316px;
+  background: white;
+}
+:is(aside.stack, .ad-margin, .ad-edit) > :is(.ad-left, .ad-right) .ad-by {
+  position: absolute;
+  left: 14px;
+  top: 12px;
+}
+:is(aside.stack, .ad-margin, .ad-edit) > :is(.ad-left, .ad-right) .ad-out {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+}
+:is(aside.stack, .ad-margin) .ad-creative:hover {
+  background: #f4fbf7;
+}
+.ad-edit,
+.ad-manage {
+  min-width: 0;
+}
+.ad-edit input,
+.ad-edit select,
+.ad-edit textarea,
+.ad-booking input,
+.ad-booking textarea {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.ad-edit label {
+  min-width: 0;
+}
+.ad-edit input[type="file"] {
+  padding: 8px;
+}
+.ad-edit textarea,
+.ad-booking textarea {
+  resize: vertical;
+}
+.ad-facts,
+.ad-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.ad-facts {
+  padding: 19px;
+  gap: 0;
+  background: #075940;
+  color: white;
+  border-radius: 14px;
+}
+.ad-facts strong {
+  display: block;
+  font-size: 25px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.ad-facts span {
+  color: #d2f4e4;
+  font-size: 13px;
+}
+.ad-facts > div:last-child {
+  border-left: 1px solid #558b7c;
+  padding-left: 22px;
+}
+.ad-booking h2 {
+  margin-right: 24px;
+}
+.ad-options {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  margin: 0;
+}
+.ad-options legend {
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.ad-options label {
+  display: grid;
+  grid-template-columns: 18px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  margin: 6px 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.ad-options label:has(:checked) {
+  color: #075940;
+  background: var(--wash);
+  border-color: var(--green);
+}
+.ad-options label:has(:disabled) {
+  cursor: default;
+  color: var(--muted);
+  background: var(--canvas);
+}
+.ad-options input[type="radio"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  min-height: 0;
+}
+.ad-options strong {
+  text-align: right;
+  font-size: 12px;
+}
+.ad-actions,
+.ad-heading,
+.ad-admin-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.ad-admin-row,
+.ad-heading {
+  justify-content: space-between;
+}
+.ad-admin-row {
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+}
+.ad-admin-row:last-child {
+  padding-bottom: 0;
+}
+.ad-admin-row > div:first-child {
+  min-width: 0;
+  flex: 1 1 230px;
+  display: grid;
+  gap: 4px;
+}
+.ad-admin-row > div:first-child > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ad-manage > p {
+  margin-top: 6px;
+  color: var(--secondary);
+}
+.ad-manage h2 {
+  font-size: 18px;
+}
+@media (min-width: 1680px) {
+  .ad-margin {
+    display: block;
+    position: absolute;
+    left: calc(-1 * min(282px, (100vw - 1160px) / 2 - 16px));
+    top: 82px;
+    bottom: 70px;
+    width: min(254px, (100vw - 1160px) / 2 - 44px);
+  }
+  .ad-margin > .ad-left {
+    position: sticky;
+    top: 24px;
+  }
+  .list .ad-left {
+    display: none;
+  }
+}
+@media (max-width: 815px) {
+  aside.stack > .ad-book,
+  aside.stack > .ad-right {
+    display: none;
+  }
+  .ad-mobile-invite {
+    display: block;
+  }
+  .ad-mobile-invite .ad-book {
+    margin-top: 14px;
+    padding: 10px 14px;
+  }
+  .ad-mobile-invite .ad-book small {
+    display: none;
+  }
+  .list .ad-right {
+    display: flex;
+  }
+  .ad-creative,
+  .list .ad-creative {
+    gap: 12px;
+    padding: 14px;
+  }
+  .ad-copy strong {
+    font-size: 14px;
+  }
+}
+@media (max-width: 530px) {
+  .ad-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .ad-options label {
+    column-gap: 8px;
+    row-gap: 2px;
+    grid-template-columns: 18px 1fr;
+  }
+  .ad-options strong {
+    grid-column: 2;
+    text-align: left;
+  }
+  .ad-options input[type="radio"] {
+    grid-row: span 2;
+  }
+  .ad-facts {
+    padding: 14px;
+  }
+  .ad-facts strong {
+    font-size: 22px;
+  }
+  .ad-facts > div:last-child {
+    padding-left: 12px;
+  }
+}

@@ -49,6 +49,7 @@ from . import (
     scam_guard,
     search_providers,
     social_capture,
+    sponsorship,
     structured_jobs,
     vector_rag,
     worker,
@@ -246,7 +247,7 @@ async def protect(req: Request, call_next):
     ):
         res.headers["Cache-Control"] = "no-store"
     res.headers["Content-Security-Policy"] = (
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
     )
     res.headers["Referrer-Policy"] = "no-referrer"
     res.headers["X-Content-Type-Options"] = "nosniff"
@@ -1452,6 +1453,7 @@ def state(req: Request, u=OPTIONAL, db=DB):
             "websub": bool((os.getenv("WEBSUB_SECRET") or "").strip()),
         },
         subjects=list(GROUPS),
+        sponsorship=sponsorship.slots(db),
         plans=plan_info(db),
         sources=sources(db),
         syncing=worker.sync_lock.locked(),
@@ -3299,6 +3301,7 @@ def submit_community_board(
     }
 
 
+sponsorship.routes(app, admin=ADMIN, session=DB, limit=limit)
 app.include_router(public_api.router)
 
 

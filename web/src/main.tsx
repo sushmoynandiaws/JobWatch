@@ -85,8 +85,10 @@ import {
   type SharedPayload,
 } from "./Forms";
 import { Admin } from "./Admin";
+import { Ad, Booking, BookingButton } from "./Sponsors";
 
 type Panel =
+  | "sponsor"
   | "login"
   | "signup"
   | "profile"
@@ -1197,6 +1199,10 @@ function App() {
     notes = s.notices || [],
     unread = notes.filter((n) => !n.seen).length;
   const current = currentTab;
+  const slots = current === "explore" ? s.sponsorship || [] : [];
+  const ad = (position: "banner" | "left" | "right" | "inline") =>
+    <Ad slot={slots.find(v => v.position === position)} t={t} />;
+  const invite = <BookingButton slots={slots} t={t} onClick={() => open("sponsor")} />;
   const baseSelected = s.jobs.find((j) => j.id === chosen?.id) || chosen;
   const selectedExtra = baseSelected ? detailExtras[baseSelected.id] : undefined;
   const selected =
@@ -1562,7 +1568,7 @@ function App() {
         </div>
       )}
       {current === "admin" ? (
-        <Admin state={s} update={update} t={t} flash={flash} />
+        <Admin state={s} update={update} t={t} flash={flash} refresh={() => reload(true)} />
       ) : (
         <>
           {["explore", "matches", "saved"].includes(current) && (
@@ -1815,7 +1821,15 @@ function App() {
               </div>
             </section>
           )}
-          <main className="wrap grid">
+          {current === "explore" && (
+            <div className="wrap ad-top">
+              {ad("banner")}
+              <div className="ad-mobile-invite">{invite}</div>
+            </div>
+          )}
+          <main className="wrap grid ad-layout">
+            {slots.some(v => v.position === "left" && v.status === "live") &&
+              <div className="ad-margin">{ad("left")}</div>}
             <div className="main">
               {current === "inbox" ? (
                 <>
@@ -2194,14 +2208,15 @@ function App() {
                             : t("কোনো পদ পাওয়া যায়নি", "No positions found"),
                         )
                       ))}
-                    {showing.slice(12 * (index - 1), 12 * index).map((j) => {
+                    {showing.slice(12 * (index - 1), 12 * index).map((j, offset) => {
                       const kept = s.saved?.includes(j.id);
                       const savedMeta = s.saved_meta?.[j.id];
                       const savedStatus: SavedStatus =
                         savedMeta?.status || "saved";
                       const semScore = semScores.get(j.id);
                       return (
-                        <article key={j.id} className="job">
+                        <React.Fragment key={j.id}>
+                        <article className="job">
                           <div className={"stamp " + j.sector}>
                             {j.sector === "govt" ? <Landmark /> : <Building2 />}
                           </div>
@@ -2373,6 +2388,10 @@ function App() {
                             )}
                           </div>
                         </article>
+                        {offset === 2 && ad("inline")}
+                        {offset === 5 && ad("right")}
+                        {offset === 8 && ad("left")}
+                        </React.Fragment>
                       );
                     })}
                   </div>
@@ -2405,6 +2424,8 @@ function App() {
               )}
             </div>
             <aside className="stack">
+              {invite}
+              {ad("right")}
               <section className="panel profile">
                 <div className="heading">
                   <div className="stamp">
@@ -2524,6 +2545,15 @@ function App() {
             open("");
           }}
         >
+          {panel === "sponsor" && (
+            <Booking
+              slots={s.sponsorship || []}
+              t={t}
+              jobs={openJobs.filter((j) => j.scope !== "personal").length}
+              refresh={() => reload(true)}
+              close={() => open("")}
+            />
+          )}
           {(panel === "login" || panel === "signup") && (
             <Auth
               {...props}

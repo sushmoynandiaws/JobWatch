@@ -352,7 +352,19 @@ export type Notice = {
   job_id: string | null;
   created: number;
 };
+export type AdPosition = "banner" | "inline" | "left" | "right";
+export type AdSlot = {
+  position: AdPosition;
+  status: "open" | "paused" | "live" | "closed";
+  price: number | null;
+  brand?: string;
+  message?: string;
+  url?: string;
+  logo?: string;
+  until?: string | null;
+};
 export type State = {
+  sponsorship?: AdSlot[];
   user?: User;
   jobs: Job[];
   saved?: string[];

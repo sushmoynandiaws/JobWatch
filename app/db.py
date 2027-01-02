@@ -283,6 +283,30 @@ class Audit(Base):
     created = Column(Integer, default=now)
 
 
+class SponsorSlot(Base):
+    __tablename__ = "sponsor_slots"
+    position = Column(String, primary_key=True)
+    price = Column(Integer)
+    status = Column(String, nullable=False, default="open")
+    creative = Column(JSON, nullable=False, default=dict)
+    until = Column(String)
+    version = Column(Integer, nullable=False, default=1)
+    __mapper_args__ = {"version_id_col": version}  # noqa: RUF012 - SQLAlchemy mapper configuration
+
+
+class SponsorRequest(Base):
+    __tablename__ = "sponsor_requests"
+    id = Column(Integer, primary_key=True)
+    position = Column(String, nullable=False)
+    price = Column(Integer)
+    brand = Column(String, nullable=False)
+    contact = Column(String, nullable=False)
+    url = Column(String, nullable=False)
+    message = Column(String, nullable=False)
+    status = Column(String, default="pending", nullable=False)
+    created = Column(Integer, default=now)
+
+
 class AgentWatch(Base):
     __tablename__ = "agent_watches"
     id = Column(Integer, primary_key=True)

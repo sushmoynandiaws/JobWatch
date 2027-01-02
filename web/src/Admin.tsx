@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { SponsorAdmin } from "./Sponsors";
 import {
   AlertTriangle,
   Check,
@@ -7,6 +8,7 @@ import {
   FileCheck2,
   History,
   Layers3,
+  Megaphone,
   Pause,
   Play,
   Plus,
@@ -47,6 +49,7 @@ type Save = (
 
 type AdminTab =
   | "users"
+  | "sponsors"
   | "plans"
   | "sources"
   | "radar"
@@ -772,11 +775,13 @@ function sourceKindLabel(kind: string | undefined, t: Translate) {
 
 export function Admin({
   state,
+  refresh,
   update,
   t,
   flash,
 }: {
   state: State;
+  refresh: () => Promise<unknown>;
   update: Save;
   t: Translate;
   flash?: (msg: string) => void;
@@ -882,6 +887,7 @@ export function Admin({
   }[] = [
     { id: "users", label: t("ব্যবহারকারী", "Users"), Icon: Users },
     { id: "plans", label: t("প্ল্যান", "Plans"), Icon: Layers3 },
+    { id: "sponsors", label: t("বিজ্ঞাপন", "Sponsorships"), Icon: Megaphone },
     { id: "sources", label: t("উৎস", "Sources"), Icon: Radio },
     { id: "radar", label: t("রাডার", "Radar"), Icon: Radar },
     {
@@ -1134,6 +1140,7 @@ export function Admin({
       <div className="stack">
         {err && <p role="alert">{err}</p>}
         <h1>{activeTitle}</h1>
+        {tab === "sponsors" && <SponsorAdmin t={t} refresh={refresh} />}
         {tab === "users" && (
           <div className="panel">
             <input

@@ -1144,24 +1144,24 @@ def it_companies(q: str = "", view: str = "all", page: int = 1, u=ADMIN, db=DB):
         }
         for s in db.scalars(select(Source).where(Source.url.in_(variants))):
             sources_by_url[dedup.canonical_url(s.url)] = source_dict(s)
-    return dict(
-        total=total,
-        limit=limit,
-        companies=[
-            dict(
-                id=c.id,
-                name=c.name,
-                website=c.website,
-                status=c.status,
-                checked=c.checked,
-                boards=[
-                    sources_by_url.get(dedup.canonical_url(url), dict(url=url))
+    return {
+        "total": total,
+        "limit": limit,
+        "companies": [
+            {
+                "id": c.id,
+                "name": c.name,
+                "website": c.website,
+                "status": c.status,
+                "checked": c.checked,
+                "boards": [
+                    sources_by_url.get(dedup.canonical_url(url), {"url": url})
                     for url in c.boards or []
                 ],
-            )
+            }
             for c in companies
         ],
-    )
+    }
 
 
 class CompanyCareerLink(BaseModel):
@@ -1170,7 +1170,7 @@ class CompanyCareerLink(BaseModel):
 
 @app.post("/api/admin/it-companies/{key}/links")
 def add_company_link(key: str, data: CompanyCareerLink, u=ADMIN, db=DB):
-    from . import it_directory, it_careers
+    from . import it_careers, it_directory
 
     company = db.get(ITCompany, key, with_for_update=True)
     if company is None:

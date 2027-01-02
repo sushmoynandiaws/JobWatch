@@ -100,17 +100,17 @@ def register(db, employers):
         # Stable across employer renames and alternate links to the same board.
         label = "IT · " + hashlib.sha256(key.encode()).hexdigest()[:16]
         rows.append(
-            dict(
-                name=label,
-                kind="career",
-                url=url,
-                config=config,
-                enabled=True,
-                custom=True,
-                created_by="it_directory",
-                sector="private",
-                interval_min=120,
-            )
+            {
+                "name": label,
+                "kind": "career",
+                "url": url,
+                "config": config,
+                "enabled": True,
+                "custom": True,
+                "created_by": "it_directory",
+                "sector": "private",
+                "interval_min": 120,
+            }
         )
     if not rows:
         return 0
@@ -279,15 +279,15 @@ def refresh(*, limit=32, pages=3, workers=6):
             )
             c.next_check = ts + delay
         registered = register(db, current.values())
-    return dict(
-        new_members=added,
-        checked=len(batch),
-        registered=registered,
-        retry=sum(
+    return {
+        "new_members": added,
+        "checked": len(batch),
+        "registered": registered,
+        "retry": sum(
             c.status not in {"linked", "no_link_found", "no_website"}
             for c in current.values()
         ),
-    )
+    }
 
 
 def register_embedded(results):
@@ -325,15 +325,15 @@ def run(*, limit=64, workers=6):
     ids = worker._process_new(results)
     with Session() as db:
         companies = db.scalar(select(func.count()).select_from(ITCompany))
-    return dict(
-        companies=companies,
-        seeded=seed,
-        discovery=stats,
-        embedded=embedded,
-        boards_checked=len(results),
-        board_errors=sum(bool(r["error"]) for r in results),
-        new_jobs=len(ids),
-    )
+    return {
+        "companies": companies,
+        "seeded": seed,
+        "discovery": stats,
+        "embedded": embedded,
+        "boards_checked": len(results),
+        "board_errors": sum(bool(r["error"]) for r in results),
+        "new_jobs": len(ids),
+    }
 
 
 if __name__ == "__main__":

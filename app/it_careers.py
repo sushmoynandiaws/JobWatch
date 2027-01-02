@@ -14,7 +14,7 @@ from .sources import record, today
 
 _CAREER = re.compile(
     r"\b(?:careers?|jobs?|job openings?|open positions|vacancies|join us|join (?:our|the) team|work with us|we.re hiring)\b|ক্যারিয়ার|ক্যারিয়ার|নিয়োগ|নিয়োগ|চাকরি",
-    re.I,
+    re.IGNORECASE,
 )
 _BLOCK = (
     "facebook.com",
@@ -93,13 +93,13 @@ def discover(html, base):
             or ""
         )
         path = p.path.replace("-", " ").replace("_", " ")
-        if re.search(r"\.(?:jpg|png|webp|svg|css|js|pdf|zip)$", path, re.I):
+        if re.search(r"\.(?:jpg|png|webp|svg|css|js|pdf|zip)$", path, re.IGNORECASE):
             continue
         if re.search(
             r"/(?:news|blog|articles?|courses?|events?|training|tags?|category|archives|products?|webinar|services?|book|contact|sign-up|portfolio|work|case-stud\w+|seo-tools)/"
             r"|career[-_](?:counsel|track|club|placement|resource)|jobs?[-_](?:fair|placement|prep)|post-a-job",
             p.path,
-            re.I,
+            re.IGNORECASE,
         ):
             continue
         if ats(href):
@@ -162,13 +162,13 @@ _BD = re.compile(
     r"\b(?:bangladesh|dhaka|uttara|gulshan|banani|mirpur|dhanmondi|chattogram|chittagong|"
     r"sylhet|khulna|cumilla|comilla|rajshahi|rangpur|barishal|mymensingh|gazipur|jashore|"
     r"jessore|bogura|bogra|narayanganj|bd)\b|বাংলাদেশ|ঢাকা|চট্টগ্রাম",
-    re.I,
+    re.IGNORECASE,
 )
 _FOREIGN = re.compile(
     r"\b(?:india|kolkata|delhi|bengaluru|bangalore|hyderabad|kathmandu|nepal|pakistan|"
     r"karachi|dubai|uae|usa|uk|london|canada|sri lanka|egypt|new york|singapore|philippines|"
     r"malaysia|japan|tokyo|australia|europe|germany|united states|united kingdom)\b",
-    re.I,
+    re.IGNORECASE,
 )
 _ROLE = re.compile(
     r"\b(?:engineer(?:ing)?|developer|programmer|analyst|architect|devops|sqa|designer|"
@@ -176,22 +176,22 @@ _ROLE = re.compile(
     r"tester|lead|technician|executive|trainee|support|associate|expert|researcher|"
     r"admin|staff|instructor|lecturer|auditor|coordinator|head|director)\b|"
     r"ইঞ্জিনিয়ার|প্রোগ্রামার|ডেভেলপার|বিশেষজ্ঞ|কর্মকর্তা",
-    re.I,
+    re.IGNORECASE,
 )
 _CLOSED = re.compile(
     r"\b(?:closed|expired|no longer accepting|position filled|vacancy filled|"
     r"applications? (?:ended|over)|not hiring|apply closed)\b|আবেদন শেষ",
-    re.I,
+    re.IGNORECASE,
 )
 _CUE = re.compile(
     r"\b(?:deadline|apply (?:by|before|until)|closing date|last date|expires? (?:on|at))\b"
     r"|আবেদনের শেষ|শেষ তারিখ",
-    re.I,
+    re.IGNORECASE,
 )
 _JOB_LINK = re.compile(
     r"/(?:jobs?|careers?|vacanc(?:y|ies)|positions?|openings?|opportunities|recruitment)"
     r"(?:[-_](?:post|details?|openings?|view))?[/=?-][^/?#]+|[?&](?:job_?id|jid)=\w+",
-    re.I,
+    re.IGNORECASE,
 )
 _TITLE = ".job-title, .job_title, .position-title, .hs_active_job_cat_name, h2, h3, h4, h5, h6"
 
@@ -227,7 +227,9 @@ def _card(a):
                     link.get("href")
                     for link in node.select("a[href]")
                     if _JOB_LINK.search(link["href"])
-                    or re.fullmatch(r"apply now|view details", _text(link), re.I)
+                    or re.fullmatch(
+                        r"apply now|view details", _text(link), re.IGNORECASE
+                    )
                 }
             )
             > 1
@@ -248,7 +250,7 @@ def _card(a):
                 or re.search(
                     r"(?:job|vacancy|position)[-_ ](?:item|card|listing)",
                     " ".join(node.get("class", [])),
-                    re.I,
+                    re.IGNORECASE,
                 )
             ):
                 return node
@@ -268,13 +270,13 @@ def _linked_roles(soup, base, name, org):
         if not (
             _JOB_LINK.search(urlsplit(url).path + "?" + urlsplit(url).query)
             or a.has_attr("data-portal-title")
-            or re.fullmatch(r"apply now|view details", _text(a), re.I)
+            or re.fullmatch(r"apply now|view details", _text(a), re.IGNORECASE)
         ):
             continue
         if re.search(
             r"/(?:blog|news|services?|courses?|categories|training|contact|contact-us|sign-in|coming-soon|login)(?:/|\?|$)|\.(?:zip|exe|docx?)$",
             url,
-            re.I,
+            re.IGNORECASE,
         ):
             continue
         node = _card(a)
@@ -285,7 +287,7 @@ def _linked_roles(soup, base, name, org):
         title = re.split(
             r"\s+(?:deadline|apply now|view details|vacancy|[—-] view the role)\b",
             title,
-            flags=re.I,
+            flags=re.IGNORECASE,
         )[0].strip()
         if (
             not 4 <= len(title) <= 140
@@ -296,7 +298,7 @@ def _linked_roles(soup, base, name, org):
         if re.search(
             r"\b(?:hire|hiring process|profile|salary|how to|training|course|team of|join our|learn|blog|subject matter expert)\b",
             title,
-            re.I,
+            re.IGNORECASE,
         ):
             continue
         loc = node.get("data-portal-location") or _text(
@@ -316,7 +318,7 @@ def _linked_roles(soup, base, name, org):
             or re.search(
                 r"apply now|view (?:details|more)|full[ -]?time|part[ -]?time|openings?|vacanc(?:y|ies)",
                 text,
-                re.I,
+                re.IGNORECASE,
             )
             or _BD.search(text)
         ):
@@ -365,7 +367,7 @@ def _detail_links(soup, base, known):
         if not _JOB_LINK.search(path) or re.search(
             r"/(?:blog|services?|news|events?|training|courses?|tags?)/|\.(?:zip|exe|pdf|docx?)$",
             path,
-            re.I,
+            re.IGNORECASE,
         ):
             continue
         if _CLOSED.search(_text(_card(a))):
@@ -392,7 +394,9 @@ def _detail_role(body, url, org, name, title):
         return None
     city = _BD.search(text)
     if not _local("", text) or not re.search(
-        r"\b(?:responsibilities|qualifications?|requirements?|experience)\b", text, re.I
+        r"\b(?:responsibilities|qualifications?|requirements?|experience)\b",
+        text,
+        re.IGNORECASE,
     ):
         return None
     if not day:
@@ -444,7 +448,7 @@ def parse_page(body, url, name, org, *, soup=None):
         ) or re.fullmatch(
             r"(?:next(?: page)?|(?:see|view|explore|browse) (?:all |open )?(?:jobs|openings|positions|vacancies))\s*[›→»]?",
             _text(a),
-            re.I,
+            re.IGNORECASE,
         ):
             more.append(href)
     return list(linked.values()), list(dict.fromkeys(more))
@@ -499,7 +503,7 @@ def fetch_career(client, name, url, config):
                 if len(visible) < 40 or re.search(
                     r"\b(?:sign in to|log in to|access denied|just a moment|enable javascript)\b",
                     visible,
-                    re.I,
+                    re.IGNORECASE,
                 ):
                     config["scan_status"] = "needs_review"
                 else:

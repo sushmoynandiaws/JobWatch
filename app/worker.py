@@ -4,15 +4,18 @@ import threading
 from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import delete, or_, select, text
+from sqlalchemy.orm import defer, load_only, selectinload
 
 from . import enrichment
 from .db import (
+    AdEvent,
     AgentRun,
     Analysis,
     CaptureEvent,
     Job,
     JobVector,
     Notice,
+    PageView,
     Reminder,
     Saved,
     SearchCache,
@@ -117,6 +120,10 @@ def prune_stale_data(retention_days: int = 30) -> dict:
         pruned_tokens = int(
             db.execute(delete(Token).where(Token.expires <= cur_ts)).rowcount or 0
         )
+        from .traffic import WINDOW
+
+        db.execute(delete(AdEvent).where(AdEvent.created < cur_ts - WINDOW))
+        db.execute(delete(PageView).where(PageView.created < cur_ts - WINDOW))
         pruned_cache = int(
             db.execute(
                 delete(SearchCache).where(SearchCache.expires_at <= cur_ts)
@@ -209,20 +216,64 @@ def bootstrap_live_engine() -> None:
             log.warning("Board catalog sync failed: %s", type(exc).__name__)
 
 
-def open_jobs(db, user_id=None):
+def open_jobs(db, user_id=None, *, compact=False):
     scope_cond = (
         Job.scope == "public"
         if user_id is None
         else or_(Job.scope == "public", Job.owner_id == user_id)
     )
+    query = (
+        select(Job)
+        .where(
+            scope_cond,
+            Job.liveness != "dead",
+            Job.deadline >= today(),
+            or_(Job.closes.is_(None), Job.closes > now()),
+        )
+        .order_by(Job.first_seen.desc(), Job.id)
+    )
+    if compact:
+        query = query.options(
+            defer(Job.raw_excerpt),
+            defer(Job.org_key),
+            defer(Job.url_key),
+            selectinload(Job.analysis).load_only(Analysis.pdf, Analysis.topics),
+        )
+    return list(db.scalars(query))
+
+
+def _matching_jobs(db, owner=None):
+    """Only fetch fields used by assess(), notifications and automatic reminders."""
+    scope = (
+        Job.scope == "public"
+        if owner is None
+        else ((Job.scope == "personal") & (Job.owner_id == owner))
+    )
     return list(
         db.scalars(
             select(Job)
             .where(
-                scope_cond,
+                scope,
                 Job.liveness != "dead",
                 Job.deadline >= today(),
                 or_(Job.closes.is_(None), Job.closes > now()),
+            )
+            .options(
+                load_only(
+                    Job.id,
+                    Job.title,
+                    Job.org,
+                    Job.info,
+                    Job.sector,
+                    Job.grade,
+                    Job.location,
+                    Job.url,
+                    Job.first_seen,
+                    Job.deadline,
+                    Job.closes,
+                    Job.source,
+                ),
+                selectinload(Job.analysis).load_only(Analysis.pdf, Analysis.topics),
             )
             .order_by(Job.first_seen.desc(), Job.id)
         )
@@ -354,7 +405,7 @@ def _process_new(results, *, reconcile=False):
 def sync_custom_sources(stop=None, *, trigger_match=True, max_per_tick=4):
     from . import crawl
 
-    results = crawl.run(custom=lambda _: True, stop=stop, limit=max_per_tick)
+    results = crawl.run(custom=True, stop=stop, limit=max_per_tick)
     return _process_new(results) if trigger_match else crawl.new_ids(results)
 
 
@@ -374,7 +425,7 @@ def sync(stop=None, *, force=False):
     if not sync_lock.acquire(blocking=False):
         return
     try:
-        results = crawl.run(feeds=FEEDS, custom=lambda _: True, stop=stop, force=force)
+        results = crawl.run(feeds=FEEDS, custom=True, stop=stop, force=force)
         if stop and stop.is_set():
             return
         with Session.begin() as db:
@@ -401,23 +452,22 @@ def match_all():
 
     with matching_lock, Session.begin() as db:
         lock_match_delivery(db)
-        public_jobs = open_jobs(db)
-        for user in db.scalars(select(User).where(User.active.is_(True))):
-            personal_jobs = list(
-                db.scalars(
-                    select(Job)
-                    .where(
-                        Job.scope == "personal",
-                        Job.owner_id == user.id,
-                        Job.liveness != "dead",
-                        Job.deadline >= today(),
-                        or_(Job.closes.is_(None), Job.closes > now()),
-                    )
-                    .order_by(Job.first_seen.desc(), Job.id)
-                )
-            )
-            alert_matches(db, user, personal_jobs + public_jobs)
-            companion.sync_user_auto_reminders(db, user)
+        users = [
+            u
+            for u in db.scalars(select(User).where(User.active.is_(True)))
+            if u.profile and (u.profile.get("alerts") or u.profile.get("auto_remind"))
+        ]
+        if not users:
+            return
+        public_jobs = _matching_jobs(db)
+        for user in users:
+            personal_jobs = _matching_jobs(db, user.id)
+            jobs = personal_jobs + public_jobs
+            alert_matches(db, user, jobs)
+            if user.profile.get("auto_remind"):
+                # Preserve the global order used to select the top automatic reminders.
+                jobs.sort(key=lambda j: (-j.first_seen, j.id))
+                companion.sync_user_auto_reminders(db, user, jobs=jobs)
 
 
 def tick():
@@ -534,7 +584,7 @@ def loop(stop, task):
                 from . import crawl
 
                 if not sync_lock.locked():
-                    results = crawl.run(feeds=FEEDS, custom=lambda _: True, stop=stop, limit=8)
+                    results = crawl.run(feeds=FEEDS, custom=True, stop=stop, limit=8)
                     _process_new(results)
                 custom_tick += 1
                 if custom_tick % 9 == 4 and not stop.is_set():

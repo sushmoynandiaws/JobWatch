@@ -354,6 +354,7 @@ export type Notice = {
 };
 export type AdPosition = "banner" | "inline" | "left" | "right";
 export type AdSlot = {
+  campaign?: string;
   position: AdPosition;
   status: "open" | "paused" | "live" | "closed";
   price: number | null;

@@ -86,6 +86,7 @@ import {
 } from "./Forms";
 import { Admin } from "./Admin";
 import { Ad, Booking, BookingButton } from "./Sponsors";
+import { usePageView } from "./traffic";
 
 type Panel =
   | "sponsor"
@@ -888,8 +889,10 @@ function App() {
     open("");
     window.scrollTo({ top: 0 });
   }
+  const loadingState = useRef(false);
   const reload = async (force = false) => {
     const n = ++serial.current;
+    loadingState.current = true;
     try {
       const data = await fetchState(force);
       if (n !== serial.current) return;
@@ -917,7 +920,9 @@ function App() {
       }
       active.current = id;
     } catch {
-      fail(true);
+      if (n === serial.current) fail(true);
+    } finally {
+      if (n === serial.current) loadingState.current = false;
     }
   };
   const reloadRef = useRef(reload);
@@ -1011,11 +1016,20 @@ function App() {
     };
   }, []);
   useEffect(() => {
-    const id = setInterval(
-      () => void reloadRef.current(),
-      liveConnected ? 25000 : 7000,
-    );
-    return () => clearInterval(id);
+    const poll = () => {
+      // Keep background alerts for signed-in users. Hidden guest tabs need no catalog.
+      if (loadingState.current || (document.hidden && !active.current)) return;
+      void reloadRef.current();
+    };
+    const resume = () => {
+      if (!document.hidden && !active.current) poll();
+    };
+    const id = setInterval(poll, liveConnected ? 25000 : 7000);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", resume);
+    };
   }, [liveConnected]);
   useEffect(() => {
     if (!stateReady || streamDisabled || typeof EventSource === "undefined") {
@@ -1091,6 +1105,7 @@ function App() {
         ? "admin"
         : "explore"
     : "explore";
+  usePageView(s && !s.user?.admin ? currentTab : null);
   useEffect(() => {
     setLiveResult(null);
     setLiveErr("");
@@ -2549,7 +2564,6 @@ function App() {
             <Booking
               slots={s.sponsorship || []}
               t={t}
-              jobs={openJobs.filter((j) => j.scope !== "personal").length}
               refresh={() => reload(true)}
               close={() => open("")}
             />

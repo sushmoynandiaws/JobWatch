@@ -33,10 +33,15 @@ def index_topics():
         return
     with Session() as db:
         pending = []
-        for j in db.scalars(select(Job).where(Job.deadline >= today())):
-            fingerprint = hashlib.sha256(("e5-v3:" + j.title).encode()).hexdigest()
-            if not j.analysis or j.analysis.fingerprint != fingerprint:
-                pending.append((j.id, j.title, fingerprint))
+        query = (
+            select(Job.id, Job.title, Analysis.fingerprint)
+            .outerjoin(Analysis)
+            .where(Job.deadline >= today())
+        )
+        for jid, title, previous in db.execute(query):
+            fingerprint = hashlib.sha256(("e5-v3:" + title).encode()).hexdigest()
+            if previous != fingerprint:
+                pending.append((jid, title, fingerprint))
     if not pending:
         return
     predictions = list(semantic.classify([j[1] for j in pending]))

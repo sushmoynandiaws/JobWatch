@@ -1108,3 +1108,109 @@ def test_sponsorship_only_admin_can_publish_safe_links_and_images():
         .json()["sponsorship"][2]["logo"]
         .startswith("data:image/png;")
     )
+
+
+def test_traffic_window_dedup_and_campaign_history(monkeypatch):
+    from uuid import uuid4
+
+    from app import traffic
+
+    ts = db.now()
+    monkeypatch.setattr(traffic, "now", lambda: ts)
+    guest, owner = client(), client()
+    uid = signup(owner, "owner@example.org")
+    with db.Session.begin() as tx:
+        tx.get(db.User, uid).admin = True
+    stats = "/api/sponsorship/traffic"
+    board = "/api/admin/sponsorship"
+    site = {"kind": "view", "view": str(uuid4()), "visitor": str(uuid4())}
+    assert guest.get(stats).json() == dict(visitors=0, views=0, first=None)
+    assert guest.post(stats, json=site, headers={"DNT": "1"}).status_code == 204
+    assert (
+        guest.post(
+            stats, json=site, headers={"User-Agent": "Googlebot/2.1"}
+        ).status_code
+        == 204
+    )
+    assert owner.post(stats, json=site).status_code == 204
+    assert guest.get(stats).json()["views"] == 0
+    assert guest.post(stats, json={**site, "created": ts}).status_code == 422
+    for data in (
+        site,
+        site,
+        {**site, "view": str(uuid4())},
+        {**site, "view": str(uuid4()), "visitor": str(uuid4())},
+    ):
+        assert guest.post(stats, json=data).status_code == 204
+    assert guest.get(stats).json() == dict(visitors=2, views=3, first=ts)
+    with db.Session() as tx:
+        assert tx.get(db.PageView, site["view"]).visitor != site["visitor"]
+    draft = {
+        "brand": "Studio",
+        "message": "Try a class",
+        "url": "https://example.org",
+        "status": "live",
+    }
+
+    def publish(version, **change):
+        assert owner.put(
+            board + "/banner", json={**draft, "version": version, **change}
+        ).is_success
+        return owner.get(board).json()["slots"][0].get("campaign")
+
+    campaign = publish(0)
+    event = {"view": site["view"], "campaign": campaign, "kind": "impression"}
+    assert guest.post(stats, json={**event, "view": str(uuid4())}).status_code == 409
+    for kind in ["impression", "click"] * 2:
+        assert guest.post(stats, json={**event, "kind": kind}).status_code == 204
+    assert publish(1, status="paused") == campaign
+    assert guest.post(stats, json=event).status_code == 409
+    assert publish(2, price=600) == campaign
+    new_id = publish(3, brand="Other")
+    assert new_id != campaign
+    assert guest.post(stats, json=event).status_code == 409
+    data = owner.get(board).json()
+    assert data["traffic"] == guest.get(stats).json()
+    counts = {c["id"]: (c["impressions"], c["clicks"]) for c in data["campaigns"]}
+    assert counts == {campaign: (1, 1), new_id: (0, 0)}
+    assert campaign not in guest.get("/api/state").text
+    ts += traffic.WINDOW + 1
+    assert guest.get(stats).json() == dict(visitors=0, views=0, first=None)
+    assert all(
+        not row["impressions"] and not row["clicks"]
+        for row in owner.get(board).json()["campaigns"]
+    )
+    monkeypatch.setattr(worker, "now", lambda: ts)
+    worker.prune_stale_data()
+    with db.Session() as tx:
+        assert tx.query(db.PageView).count() == tx.query(db.AdEvent).count() == 0
+
+
+def test_poll_query_skips_future_configs_and_preserves_priority():
+    from app import crawl
+
+    ts = db.now()
+    with db.Session.begin() as tx:
+        for name, checked, due in [
+            ("b", ts - 500, None),
+            ("c", ts - 1000, ts + 90),
+            ("d", ts - 10, None),
+            ("a", ts, ts - 700),
+            ("f", None, None),
+            ("e", ts - 500, None),
+        ]:
+            cfg = {"_bandit": {"next_due": due}} if due else {}
+            tx.add(
+                db.Source(
+                    name=name, custom=True, interval_min=4, checked=checked, config=cfg
+                )
+            )
+    with db.Session() as tx:
+
+        def boards(limit=None, force=False, names=None):
+            query = crawl._eligible_boards({}, True, names, ts, force, limit)
+            return [s.name for s in tx.scalars(query)]
+
+        assert boards() == ["f", "a", "b", "e"]
+        assert boards(2) == ["f", "a"]
+        assert boards(force=True, names=["c", "d"]) == ["c", "d"]

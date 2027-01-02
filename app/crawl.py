@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 import httpx
-from sqlalchemy import or_, select, update
+from sqlalchemy import case, func, or_, select, update
 
 from . import bandit_poller, dedup, dynamic_sources, net_guard
 from .db import Session, Source, now
@@ -26,7 +26,7 @@ BROWSER_UA = (
 def register_builtins(feeds, minutes=30):
     """Insert new feeds without resetting pauses, schedules or in-flight leases."""
     with Session.begin() as tx:
-        existing = set(tx.scalars(select(Source.name)))
+        existing = set(tx.scalars(select(Source.name).where(Source.name.in_(feeds))))
         new = []
         for name, (url, _) in feeds.items():
             if name in existing:
@@ -223,6 +223,35 @@ def _poll(name, feeds, force):
         return _finish(src, [], {}, {}, "Write: " + type(exc).__name__)
 
 
+def _eligible_boards(feeds, custom, names, ts, force, limit):
+    """Filter and prioritize in SQL before transferring source configs and cursors."""
+    eligible = (~Source.custom) & Source.name.in_(feeds)
+    if custom:
+        eligible = eligible | Source.custom
+    query = select(Source).where(
+        eligible,
+        Source.enabled.is_(True),
+        or_(Source.lease_until.is_(None), Source.lease_until <= ts),
+    )
+    if names is not None:
+        query = query.where(Source.name.in_(names))
+    if not force:
+        minutes = case(
+            (Source.interval_min == 0, 60),
+            (Source.interval_min < 3, 3),
+            else_=Source.interval_min,
+        )
+        scheduled = Source.config["_bandit"]["next_due"].as_integer()
+        fallback = case((Source.checked > 0, Source.checked + minutes * 60), else_=0)
+        query = query.where(func.coalesce(scheduled, fallback) <= ts).order_by(
+            func.coalesce(scheduled, Source.checked, 0)
+        )
+    # A caller-supplied group predicate still runs before applying the cap.
+    if limit is not None and not callable(custom):
+        query = query.limit(max(0, limit))
+    return query.order_by(Source.name)
+
+
 def run(
     *,
     feeds=None,
@@ -246,27 +275,10 @@ def run(
             .where(Source.resume_at <= ts)
             .values(enabled=True, resume_at=None)
         )
-        boards = list(
-            tx.scalars(
-                select(Source)
-                .where(
-                    Source.enabled.is_(True),
-                    or_(Source.lease_until.is_(None), Source.lease_until <= ts),
-                )
-                .order_by(Source.name)
-            )
-        )
-    selected = [
-        s
-        for s in boards
-        if (names is None or s.name in names)
-        and ((s.custom and custom and custom(s)) or (not s.custom and s.name in feeds))
-    ]
-    due = (
-        selected[:limit]
-        if force
-        else bandit_poller.sort_due_sources(selected, limit=limit, current_ts=ts)
-    )
+        boards = list(tx.scalars(_eligible_boards(feeds, custom, names, ts, force, limit)))
+    if callable(custom):
+        boards = [s for s in boards if not s.custom or custom(s)]
+    due = boards[:limit]
     by_host = defaultdict(list)
     for s in due:
         url = s.url if s.custom else feeds[s.name][0]

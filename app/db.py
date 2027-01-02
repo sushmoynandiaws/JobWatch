@@ -294,6 +294,30 @@ class SponsorSlot(Base):
     __mapper_args__ = {"version_id_col": version}  # noqa: RUF012 - SQLAlchemy mapper configuration
 
 
+class PageView(Base):
+    __tablename__ = "page_views"
+    id = Column(String, primary_key=True)
+    visitor = Column(String, nullable=False)
+    created = Column(Integer, nullable=False, index=True)
+
+
+class AdCampaign(Base):
+    __tablename__ = "ad_campaigns"
+    id = Column(String, primary_key=True)
+    position = Column(String, nullable=False)
+    brand = Column(String, nullable=False)
+    message = Column(String, nullable=False)
+    created = Column(Integer, nullable=False, default=now)
+
+
+class AdEvent(Base):
+    __tablename__ = "ad_events"
+    campaign = Column(ForeignKey("ad_campaigns.id"), primary_key=True)
+    view = Column(String, primary_key=True)
+    kind = Column(String, primary_key=True)
+    created = Column(Integer, nullable=False, index=True)
+
+
 class SponsorRequest(Base):
     __tablename__ = "sponsor_requests"
     id = Column(Integer, primary_key=True)

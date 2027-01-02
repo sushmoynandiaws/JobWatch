@@ -172,12 +172,68 @@ aside.stack > .ad-right,
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
-.ad-facts {
-  padding: 19px;
-  gap: 0;
+.ad-audience {
+  padding: 16px 19px;
   background: #075940;
   color: white;
   border-radius: 14px;
+}
+.ad-period {
+  font-size: 13px;
+  font-weight: 600;
+  color: #d2f4e4;
+}
+.ad-facts {
+  gap: 0;
+  margin: 8px 0 10px;
+}
+.ad-audience small {
+  display: block;
+  color: #d2f4e4;
+  font-size: 12px;
+}
+.ad-report .ad-audience {
+  margin: 14px 0;
+}
+.ad-result {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+.ad-identity {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+.ad-identity span {
+  font-size: 13px;
+  color: var(--secondary);
+}
+.ad-result dl {
+  flex: 1 1 265px;
+  display: grid;
+  grid-template-columns: 1.2fr 1fr 1fr;
+  gap: 6px;
+  margin: 0;
+}
+.ad-result dt {
+  font-size: 12px;
+  color: var(--secondary);
+}
+.ad-result dd {
+  margin: 0;
+  font-weight: 600;
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.ad-report > small {
+  display: block;
+  margin-top: 12px;
 }
 .ad-facts strong {
   display: block;
@@ -203,8 +259,14 @@ aside.stack > .ad-right,
   margin: 0;
 }
 .ad-options legend {
+  width: 100%;
   font-weight: 600;
   margin-bottom: 8px;
+}
+.ad-options legend span {
+  float: right;
+  color: var(--green);
+  font-size: 13px;
 }
 .ad-options label {
   display: grid;
@@ -335,7 +397,7 @@ aside.stack > .ad-right,
   .ad-options input[type="radio"] {
     grid-row: span 2;
   }
-  .ad-facts {
+  .ad-audience {
     padding: 14px;
   }
   .ad-facts strong {

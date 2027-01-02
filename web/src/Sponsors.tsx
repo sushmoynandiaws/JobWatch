@@ -16,12 +16,28 @@ import {
   type Translate,
 } from "./api";
 import "./sponsors.css";
+import { adEvent, pendingView, useImpression } from "./traffic";
 
 type ManagedSlot = AdSlot & { version: number; expired: boolean };
 type Proposal = Required<
   Pick<AdSlot, "position" | "brand" | "url" | "message" | "price">
 > & { id: number; contact: string; created: number };
-type Board = { slots: ManagedSlot[]; requests: Proposal[] };
+type Traffic = { visitors: number; views: number; first: number | null };
+type Campaign = {
+  id: string;
+  position: AdPosition;
+  brand: string;
+  message: string;
+  created: number;
+  impressions: number;
+  clicks: number;
+};
+type Board = {
+  slots: ManagedSlot[];
+  requests: Proposal[];
+  traffic: Traffic;
+  campaigns: Campaign[];
+};
 const placement = (position: AdPosition, t: Translate) =>
   ({
     banner: t("সার্চের নিচে", "Below search"),
@@ -52,6 +68,9 @@ export function Ad({
   t: Translate;
   preview?: boolean;
 }) {
+  const campaign =
+    !preview && slot?.status === "live" ? slot.campaign : undefined;
+  const ref = useImpression(campaign);
   if (!slot || (!preview && slot.status !== "live")) return null;
   const content = (
     <>
@@ -77,8 +96,15 @@ export function Ad({
     <div className={className}>{content}</div>
   ) : (
     <a
+      ref={ref}
       className={className}
       href={slot.url}
+      onClick={(e) => {
+        if (e.isTrusted) void adEvent(campaign, "click");
+      }}
+      onAuxClick={(e) => {
+        if (e.isTrusted && e.button === 1) void adEvent(campaign, "click");
+      }}
       target="_blank"
       rel="sponsored noopener noreferrer"
     >
@@ -161,20 +187,145 @@ function CopyFields({
   );
 }
 
+function Audience({ traffic, t }: { traffic?: Traffic | null; t: Translate }) {
+  const locale = t("bn-BD", "en-BD");
+  return (
+    <div className="ad-audience" aria-live="polite">
+      <div className="ad-period">{t("গত ৩০ দিন", "Last 30 days")}</div>
+      <div className="ad-facts">
+        <div>
+          <strong>{traffic?.visitors.toLocaleString(locale) ?? "—"}</strong>
+          <span>{t("ইউনিক ভিজিটর", "Unique visitors")}</span>
+        </div>
+        <div>
+          <strong>{traffic?.views.toLocaleString(locale) ?? "—"}</strong>
+          <span>{t("পেজ ভিউ", "Page views")}</span>
+        </div>
+      </div>
+      <small>
+        {traffic === undefined
+          ? t("হিসাব আসছে…", "Loading traffic…")
+          : traffic === null
+            ? t("এখন হিসাব পাওয়া যাচ্ছে না", "Traffic unavailable")
+            : traffic.first === null
+              ? t("এখনও কোনো ভিজিট রেকর্ড হয়নি", "No visits recorded yet")
+              : t(
+                  "ব্রাউজার অনুযায়ী গণনা · প্রথম রেকর্ড ",
+                  "Counted by browser · First visit in range ",
+                ) +
+                new Date(traffic.first * 1000).toLocaleDateString(locale, {
+                  day: "numeric",
+                  month: "short",
+                  year: "numeric",
+                  timeZone: "Asia/Dhaka",
+                })}
+      </small>
+    </div>
+  );
+}
+
+function Performance({
+  board,
+  t,
+  refresh,
+}: {
+  board: Board;
+  t: Translate;
+  refresh: () => void;
+}) {
+  const locale = t("bn-BD", "en-BD");
+  return (
+    <section className="panel ad-manage ad-report">
+      <div className="ad-heading">
+        <h2>
+          {t("বিজ্ঞাপনের ফলাফল · গত ৩০ দিন", "Ad performance · Last 30 days")}
+        </h2>
+        <button
+          type="button"
+          aria-label={t("হিসাব রিফ্রেশ", "Refresh analytics")}
+          onClick={refresh}
+        >
+          <RefreshCw />
+        </button>
+      </div>
+      <Audience traffic={board.traffic} t={t} />
+      {!board.campaigns.length ? (
+        <p>
+          {t(
+            "বিজ্ঞাপন যোগ করলে এখানে ইমপ্রেশন ও ক্লিক দেখা যাবে।",
+            "Impressions and clicks will appear here when you add an ad.",
+          )}
+        </p>
+      ) : (
+        <>
+          {board.campaigns.map((c) => {
+            const slot = board.slots.find((s) => s.campaign === c.id);
+            return (
+              <div key={c.id} className="ad-result">
+                <div className="ad-identity">
+                  <strong>{c.brand}</strong>
+                  <small>
+                    {placement(c.position, t)} ·{" "}
+                    {slot ? statusName(slot, t) : t("পুরোনো", "Archived")} ·{" "}
+                    {datetime(c.created)}
+                  </small>
+                  <span>{c.message}</span>
+                </div>
+                <dl>
+                  <div>
+                    <dt>{t("ইমপ্রেশন", "Impressions")}</dt>
+                    <dd>{c.impressions.toLocaleString(locale)}</dd>
+                  </div>
+                  <div>
+                    <dt>{t("ক্লিক", "Clicks")}</dt>
+                    <dd>{c.clicks.toLocaleString(locale)}</dd>
+                  </div>
+                  <div>
+                    <dt title={t("ক্লিকের হার", "Click-through rate")}>CTR</dt>
+                    <dd>
+                      {c.impressions
+                        ? (c.clicks / c.impressions).toLocaleString(locale, {
+                            style: "percent",
+                            maximumFractionDigits: 2,
+                          })
+                        : "—"}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+            );
+          })}
+          <small>
+            {t(
+              "বিজ্ঞাপনের অন্তত ৫০% টানা ১ সেকেন্ড দেখা গেলে ইমপ্রেশন ধরা হয়। প্রতি পেজ ভিউতে প্রতিটি বিজ্ঞাপনের ইমপ্রেশন ও ক্লিক একবার করে গণনা হয়।",
+              "An impression requires 50% visibility for one continuous second. Each ad counts at most one impression and one click per page view.",
+            )}
+          </small>
+        </>
+      )}
+    </section>
+  );
+}
+
 export function Booking({
   slots,
   t,
-  jobs,
   refresh,
   close,
 }: {
   slots: AdSlot[];
   t: Translate;
-  jobs: number;
   refresh: () => Promise<unknown>;
   close: () => void;
 }) {
   const available = slots.filter((s) => s.status === "open");
+  const [traffic, setTraffic] = useState<Traffic | null>();
+  useEffect(() => {
+    void Promise.resolve(pendingView())
+      .then(() => api<Traffic>("sponsorship/traffic"))
+      .then(setTraffic)
+      .catch(() => setTraffic(null));
+  }, []);
   // Keep the quoted price stable across background job refreshes.
   const [selection, choose] = useState<AdSlot | undefined>(available[0]);
   const slot = available.find(
@@ -238,19 +389,7 @@ export function Booking({
       </h2>
       {step === "choose" || !slot ? (
         <>
-          <div className="ad-facts">
-            <div>
-              <strong>{jobs.toLocaleString(t("bn-BD", "en-BD"))}</strong>
-              <span>{t("খোলা চাকরির বিজ্ঞপ্তি", "Open job listings")}</span>
-            </div>
-            <div>
-              <strong>
-                {available.length.toLocaleString(t("bn-BD", "en-BD"))} /{" "}
-                {slots.length.toLocaleString(t("bn-BD", "en-BD"))}
-              </strong>
-              <span>{t("খালি জায়গা", "Spots available")}</span>
-            </div>
-          </div>
+          <Audience traffic={traffic} t={t} />
           {!slot && (
             <p role="alert">
               {available.length
@@ -265,7 +404,14 @@ export function Booking({
             </p>
           )}
           <fieldset className="ad-options">
-            <legend>{t("বিজ্ঞাপনের জায়গা বাছুন", "Choose a placement")}</legend>
+            <legend>
+              {t("বিজ্ঞাপনের জায়গা বাছুন", "Choose a placement")}
+              <span>
+                {available.length.toLocaleString(t("bn-BD", "en-BD"))}/
+                {slots.length.toLocaleString(t("bn-BD", "en-BD"))}{" "}
+                {t("খালি", "available")}
+              </span>
+            </legend>
             {slots.map((s) => (
               <label key={s.position}>
                 <input
@@ -590,6 +736,7 @@ export function SponsorAdmin({
       ) : (
         board && (
           <>
+            <Performance board={board} t={t} refresh={() => void load()} />
             <div className="panel ad-manage">
               <h2>{t("বিজ্ঞাপনের জায়গা", "Ad placements")}</h2>
               <p>

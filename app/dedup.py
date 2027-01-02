@@ -6,6 +6,7 @@ from datetime import date
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from sqlalchemy import or_, select, text
+from sqlalchemy.orm import defer, lazyload
 
 from . import facets, scam_guard
 from .db import Job, now
@@ -175,6 +176,11 @@ def _index_job(job):
     job.url_key = canonical_url(job.url or "")
 
 
+def _candidates():
+    # Matching uses only listing fields, never the OCR evidence or the full excerpt.
+    return select(Job).options(lazyload(Job.analysis), defer(Job.raw_excerpt))
+
+
 def upsert_batch(db, rows):
     """Read candidates once per board, including legacy jobs without normalized keys."""
     if not rows:
@@ -191,7 +197,7 @@ def upsert_batch(db, rows):
         by_org[job.org_key][job.id] = job
         by_url[job.url_key][job.id] = job
 
-    for job in db.scalars(select(Job).where(
+    for job in db.scalars(_candidates().where(
         Job.scope == "public",
         or_(Job.id.in_(ids), (Job.deadline >= today()) & or_(
             Job.org_key.is_(None), Job.org_key.in_(orgs), Job.url_key.in_(urls)
@@ -272,7 +278,7 @@ def upsert_canonical_job(db, row: dict, *, batch=None) -> tuple[Job | None, bool
     match: Job | None = None
     if batch is None:
         _lock_catalog(db)
-        by_id = db.get(Job, row["id"])
+        by_id = db.get(Job, row["id"], options=[lazyload(Job.analysis), defer(Job.raw_excerpt)])
     else:
         by_id, candidates = batch
     if by_id and by_id.scope == "public":
@@ -287,9 +293,10 @@ def upsert_canonical_job(db, row: dict, *, batch=None) -> tuple[Job | None, bool
 
         open_public = candidates if batch is not None else list(
             db.scalars(
-                select(Job).where(
+                _candidates().where(
                     Job.scope == "public",
                     Job.deadline >= cur_today,
+                    or_(Job.org_key.is_(None), Job.org_key == in_org, Job.url_key == in_curl),
                 )
             )
         )
@@ -385,7 +392,7 @@ def upsert_canonical_job(db, row: dict, *, batch=None) -> tuple[Job | None, bool
             match.location = row["location"]
         if (not match.info or len(row.get("info") or "") > len(match.info)) and row.get("info"):
             match.info = row["info"]
-        if not match.raw_excerpt and row.get("raw_excerpt"):
+        if row.get("raw_excerpt") and not match.raw_excerpt:
             match.raw_excerpt = row["raw_excerpt"]
         for fk in ("work_mode", "seniority", "salary_text"):
             val = (row.get(fk) or extracted_facets.get(fk) or "").strip()

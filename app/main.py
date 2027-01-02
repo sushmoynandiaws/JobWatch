@@ -51,6 +51,7 @@ from . import (
     social_capture,
     sponsorship,
     structured_jobs,
+    traffic,
     vector_rag,
     worker,
 )
@@ -279,7 +280,10 @@ def health(db=DB):
 
 
 def current(req: Request, db=DB):
-    t = db.get(Token, messaging.digest(req.cookies.get(COOKIE, "")))
+    raw = req.cookies.get(COOKIE)
+    if not raw:
+        return None
+    t = db.get(Token, messaging.digest(raw))
     if t and t.kind == "session" and t.expires > now():
         u = db.get(User, t.user_id)
         if u and u.active:
@@ -609,9 +613,10 @@ def profile(p: Profile, u=AUTH, db=DB):
     p.birth_date = bd
     u.profile = p.model_dump()
     with worker.matching_lock:
-        worker.alert_matches(db, u, worker.open_jobs(db, u.id), initial=True)
+        jobs = worker.open_jobs(db, u.id, compact=True) if p.alerts or p.auto_remind else []
+        worker.alert_matches(db, u, jobs, initial=True)
         if p.auto_remind:
-            companion.sync_user_auto_reminders(db, u)
+            companion.sync_user_auto_reminders(db, u, jobs=jobs)
         db.commit()
     vector_rag.sync_user_vector_async(u.id)
     return {"ok": True}
@@ -1342,15 +1347,26 @@ def _state_etag(db, u, cur_today: str, cur_ts: int) -> str:
     return f'W/"{digest}"'
 
 
+# A single public response, invalidated by the same ETag as browser polling.
+# Account-specific responses never enter this cache.
+_guest_state: tuple[str, int, bytes] | None = None
+
+
 @app.get("/api/state")
 def state(req: Request, u=OPTIONAL, db=DB):
+    global _guest_state
     cur_today = today()
     cur_ts = now()
     etag = _state_etag(db, u, cur_today, cur_ts)
     if (req.headers.get("if-none-match") or "").strip() == etag:
         return Response(status_code=304, headers={"ETag": etag})
 
-    jobs = worker.open_jobs(db, u.id if u else None)
+    share = u is None and db.get_bind().dialect.name == "postgresql"
+    cached = _guest_state
+    if share and cached and cached[0] == etag and cur_ts < cached[1]:
+        return Response(cached[2], media_type="application/json", headers={"ETag": etag})
+
+    jobs = worker.open_jobs(db, u.id if u else None, compact=True)
     open_ids = {j.id for j in jobs}
     extra_saved_jobs: list[Job] = []
     search_ok, search_prov = search_providers.configured()
@@ -1469,7 +1485,10 @@ def state(req: Request, u=OPTIONAL, db=DB):
             *(serialize_job(j, u, expired=True, compact=True) for j in extra_saved_jobs),
         ],
     )
-    return JSONResponse(payload, headers={"ETag": etag})
+    response = JSONResponse(payload, headers={"ETag": etag})
+    if share:
+        _guest_state = (etag, cur_ts + 30, response.body)
+    return response
 
 
 @app.get("/api/search/semantic")
@@ -3302,6 +3321,7 @@ def submit_community_board(
 
 
 sponsorship.routes(app, admin=ADMIN, session=DB, limit=limit)
+traffic.routes(app, session=DB, optional=OPTIONAL, limit=limit)
 app.include_router(public_api.router)
 
 

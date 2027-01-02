@@ -284,7 +284,7 @@ def set_saved_status(
     }
 
 
-def sync_user_auto_reminders(db, user) -> int:
+def sync_user_auto_reminders(db, user, *, jobs=None) -> int:
     """Sync auto-reminders for saved/preparing jobs and top strong matches (calm cap = 5)."""
     if not user or not user.active:
         return 0
@@ -297,7 +297,8 @@ def sync_user_auto_reminders(db, user) -> int:
 
     from . import worker
 
-    jobs = worker.open_jobs(db, user.id)
+    if jobs is None:
+        jobs = worker.open_jobs(db, user.id, compact=True)
     by_id = {j.id: j for j in jobs}
     saved_rows = list(db.scalars(select(Saved).where(Saved.user_id == user.id)))
     saved_by_id = {s.job_id: s for s in saved_rows}

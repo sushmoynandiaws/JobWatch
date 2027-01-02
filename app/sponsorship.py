@@ -5,6 +5,7 @@ import binascii
 from datetime import date
 from io import BytesIO
 from typing import Literal
+from uuid import uuid4
 
 from fastapi import HTTPException, Request
 from PIL import Image, ImageOps
@@ -13,8 +14,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
-from . import net_guard
-from .db import Audit, SponsorRequest, SponsorSlot, fields
+from . import net_guard, traffic
+from .db import AdCampaign, Audit, SponsorRequest, SponsorSlot, fields
 from .sources import today
 
 Position = Literal["banner", "inline", "left", "right"]
@@ -141,6 +142,8 @@ def routes(app, *, admin, session, limit):
         )
         return {
             "slots": slots(db, admin=True),
+            "traffic": traffic.audience(db),
+            "campaigns": traffic.campaigns(db),
             "requests": [
                 fields(r, "id position price brand url message contact created")
                 for r in requests
@@ -180,6 +183,9 @@ def routes(app, *, admin, session, limit):
         if not row:
             row = SponsorSlot(position=position)
             db.add(row)
+        previous = dict(row.creative or {})
+        campaign = previous.pop("campaign", None)
+        expired = bool(row.until and row.until < today())
         row.status = data.status
         row.price = data.price
         row.until = None
@@ -190,12 +196,25 @@ def routes(app, *, admin, session, limit):
             if data.until and data.until.isoformat() < today():
                 raise HTTPException(422, "Choose today or a future end date in Dhaka.")
             row.until = data.until.isoformat() if data.until else None
-            row.creative = {
+            creative = {
                 "brand": data.brand,
                 "url": _destination(data.url),
                 "message": data.message,
-                "logo": _logo(data.logo),
+                "logo": data.logo
+                if data.logo == previous.get("logo")
+                else _logo(data.logo),
             }
+            if not campaign or expired or creative != previous:
+                campaign = str(uuid4())
+                db.add(
+                    AdCampaign(
+                        id=campaign,
+                        position=position,
+                        brand=data.brand,
+                        message=data.message,
+                    )
+                )
+            row.creative = {**creative, "campaign": campaign}
         db.add(Audit(actor=u.email, action=f"Sponsorship {position} · {row.status}"))
         _commit(db)
         return {"ok": True}
